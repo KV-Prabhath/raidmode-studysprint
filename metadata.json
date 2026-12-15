@@ -1,0 +1,6 @@
+{
+  "name": "RAIDMODE",
+  "description": "Gamified study-tracker RPG for Class 11-12 exam-prep students (StudySprint). Raid your syllabus.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

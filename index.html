@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>RAIDMODE — Raid your syllabus.</title>
+    <meta
+      name="description"
+      content="Gamified study-tracker RPG for Class 11-12 exam-prep students. Raid your syllabus with missions, skills, weekly boss, daily quests, focus sprints, and Boss Raid."
+    />
+    <meta property="og:title" content="RAIDMODE — Raid your syllabus." />
+    <meta
+      property="og:description"
+      content="Gamified study-tracker RPG for Class 11-12 exam-prep students. All data stays in your browser."
+    />
+    <meta property="og:type" content="website" />
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='26' fill='%23070B14' stroke='%2322D3EE' stroke-width='3.5'/%3E%3Cline x1='32' y1='4' x2='32' y2='16' stroke='%2322D3EE' stroke-width='3' stroke-linecap='round'/%3E%3Cline x1='32' y1='48' x2='32' y2='60' stroke='%2322D3EE' stroke-width='3' stroke-linecap='round'/%3E%3Cline x1='4' y1='32' x2='16' y2='32' stroke='%2322D3EE' stroke-width='3' stroke-linecap='round'/%3E%3Cline x1='48' y1='32' x2='60' y2='32' stroke='%2322D3EE' stroke-width='3' stroke-linecap='round'/%3E%3Cpath d='M32 17 C38 25 43 30 41 39 C39 45 35 48 32 48 C29 48 24 44 23 38 C22 31 28 27 32 17 Z' fill='%23FBBF24'/%3E%3Cpath d='M32 28 C35 32 37 35 35 40 C34 43 32 44 32 44 C30 44 28 41 28 38 C28 34 30 31 32 28 Z' fill='%23F472B6'/%3E%3C/svg%3E"
+    />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700&family=Outfit:wght@600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="./css/styles.css" />
+  </head>
+  <body>
+    <a class="skip-link" href="#main-content">Skip to main content</a>
+
+    <div class="app-shell">
+      <aside class="side-rail" aria-label="Primary navigation">
+        <div>
+          <div class="brand-lockup">
+            <svg width="36" height="36" viewBox="0 0 64 64" aria-hidden="true">
+              <circle cx="32" cy="32" r="24" fill="#0E1627" stroke="#22D3EE" stroke-width="3" />
+              <line x1="32" y1="4" x2="32" y2="16" stroke="#22D3EE" stroke-width="3" stroke-linecap="round" />
+              <line x1="32" y1="48" x2="32" y2="60" stroke="#22D3EE" stroke-width="3" stroke-linecap="round" />
+              <line x1="4" y1="32" x2="16" y2="32" stroke="#22D3EE" stroke-width="3" stroke-linecap="round" />
+              <line x1="48" y1="32" x2="60" y2="32" stroke="#22D3EE" stroke-width="3" stroke-linecap="round" />
+              <path d="M32 17 C38 25 43 30 41 39 C39 45 35 48 32 48 C29 48 24 44 23 38 C22 31 28 27 32 17 Z" fill="#FBBF24" />
+              <path d="M32 28 C35 32 37 35 35 40 C34 43 32 44 32 44 C30 44 28 41 28 38 C28 34 30 31 32 28 Z" fill="#F472B6" />
+            </svg>
+            <div class="brand-text">
+              <span class="brand-name">RAIDMODE</span>
+              <span class="brand-tag">Raid your syllabus.</span>
+            </div>
+          </div>
+
+          <nav class="rail-nav" aria-label="Sections">
+            <a href="#hud" class="nav-item" data-tab="hud">
+              <span class="tab-glyph" aria-hidden="true">◈</span>
+              <span>HUD</span>
+            </a>
+            <a href="#skills" class="nav-item" data-tab="skills">
+              <span class="tab-glyph" aria-hidden="true">★</span>
+              <span>Skills</span>
+            </a>
+            <a href="#log" class="nav-item" data-tab="log">
+              <span class="tab-glyph" aria-hidden="true">＋</span>
+              <span>Log</span>
+            </a>
+            <a href="#missions" class="nav-item" data-tab="missions">
+              <span class="tab-glyph" aria-hidden="true">☰</span>
+              <span>Missions</span>
+            </a>
+            <a href="#settings" class="nav-item" data-tab="settings">
+              <span class="tab-glyph" aria-hidden="true">⚙</span>
+              <span>Settings</span>
+            </a>
+          </nav>
+        </div>
+
+        <div class="rail-footer-card">
+          <button type="button" class="btn btn-secondary btn-sm" id="rail-how-btn">How it works</button>
+          <p class="rail-note">All data stays in this browser. No accounts or servers.</p>
+        </div>
+      </aside>
+
+      <div class="workspace">
+        <header class="top-header">
+          <div class="top-bar-row">
+            <div class="mobile-brand">
+              <div class="mobile-brand-row">
+                <svg width="24" height="24" viewBox="0 0 64 64" aria-hidden="true">
+                  <circle cx="32" cy="32" r="24" fill="#0E1627" stroke="#22D3EE" stroke-width="3.5" />
+                  <line x1="32" y1="4" x2="32" y2="16" stroke="#22D3EE" stroke-width="3.5" stroke-linecap="round" />
+                  <line x1="32" y1="48" x2="32" y2="60" stroke="#22D3EE" stroke-width="3.5" stroke-linecap="round" />
+                  <line x1="4" y1="32" x2="16" y2="32" stroke="#22D3EE" stroke-width="3.5" stroke-linecap="round" />
+                  <line x1="48" y1="32" x2="60" y2="32" stroke="#22D3EE" stroke-width="3.5" stroke-linecap="round" />
+                  <path d="M32 17 C38 25 43 30 41 39 C39 45 35 48 32 48 C29 48 24 44 23 38 C22 31 28 27 32 17 Z" fill="#FBBF24" />
+                </svg>
+                <span class="brand-name">RAIDMODE</span>
+              </div>
+              <span class="brand-sub">Raid your syllabus.</span>
+            </div>
+
+            <div class="desktop-context">
+              <h1 class="view-title" id="view-title">COMMAND HUD</h1>
+              <p class="view-subtitle" id="view-subtitle">Raid your syllabus.</p>
+            </div>
+
+            <button
+              type="button"
+              class="profile-chip"
+              id="profile-chip-btn"
+              aria-label="Open local profile switcher"
+            >
+              <span class="profile-avatar" id="header-profile-avatar" aria-hidden="true">🦉</span>
+              <span class="profile-meta">
+                <span class="profile-name" id="header-profile-name">Operator</span>
+                <span class="profile-rank" id="header-profile-rank">Lv.1 Recruit</span>
+              </span>
+              <span class="profile-caret" aria-hidden="true">▾</span>
+            </button>
+          </div>
+
+          <div class="summary-bar" role="status" aria-live="polite">
+            <span class="summary-metric" id="summary-bar-text">This week: 0h 0m | Goal: Not set</span>
+            <span class="summary-sep" aria-hidden="true">·</span>
+            <span class="summary-streak" id="summary-bar-streak">Streak: 0d</span>
+          </div>
+        </header>
+
+        <div class="system-banners" id="system-banners"></div>
+
+        <main class="main-content" id="main-content" tabindex="-1">
+          <section data-panel="hud" id="view-hud" aria-label="Dashboard HUD"></section>
+          <section data-panel="skills" id="view-skills" aria-label="Skill Matrix and RPG Status" hidden></section>
+          <section data-panel="log" id="view-log" aria-label="Log a Mission and Focus Sprint" hidden></section>
+          <section data-panel="missions" id="view-missions" aria-label="Mission Log History" hidden></section>
+          <section data-panel="settings" id="view-settings" aria-label="System Settings" hidden></section>
+        </main>
+
+        <footer class="app-footer">
+          <p>Sample data only. Tips are general suggestions, not advice.</p>
+        </footer>
+      </div>
+    </div>
+
+    <nav class="mobile-tab-bar" aria-label="Mobile navigation">
+      <a href="#hud" class="mobile-tab" data-tab="hud">
+        <span class="tab-glyph" aria-hidden="true">◈</span>
+        <span>HUD</span>
+      </a>
+      <a href="#skills" class="mobile-tab" data-tab="skills">
+        <span class="tab-glyph" aria-hidden="true">★</span>
+        <span>Skills</span>
+      </a>
+      <a href="#log" class="mobile-tab" data-tab="log">
+        <span class="tab-glyph" aria-hidden="true">＋</span>
+        <span>Log</span>
+      </a>
+      <a href="#missions" class="mobile-tab" data-tab="missions">
+        <span class="tab-glyph" aria-hidden="true">☰</span>
+        <span>Missions</span>
+      </a>
+      <a href="#settings" class="mobile-tab" data-tab="settings">
+        <span class="tab-glyph" aria-hidden="true">⚙</span>
+        <span>Settings</span>
+      </a>
+    </nav>
+
+    <div class="welcome-popup-region" id="welcome-popup-region" aria-live="polite"></div>
+    <div class="toast-region" id="toast-region" aria-live="polite" aria-atomic="true"></div>
+
+    <div
+      class="modal-backdrop"
+      id="modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="modal-title"
+      hidden
+    >
+      <div class="modal-sheet">
+        <div class="modal-handle" aria-hidden="true"></div>
+        <div class="modal-header">
+          <h2 class="modal-title" id="modal-title">Dialog</h2>
+          <button type="button" class="icon-close-btn" id="modal-close-btn" aria-label="Close modal">✕</button>
+        </div>
+        <div class="modal-body" id="modal-body"></div>
+      </div>
+    </div>
+
+    <script type="module" src="./js/app.js"></script>
+  </body>
+</html>
