@@ -3,6 +3,19 @@
 
 import { createTrophySvg, clear, el, svgEl } from './ui.js';
 import { evaluateRaidTier, subjectAccent } from './calc.js';
+import {
+  isSoundEnabled,
+  playRaidBolt,
+  playRaidDefeat,
+  playRaidDodge,
+  playRaidHit,
+  playRaidHurt,
+  playRaidOrb,
+  playRaidSuper,
+  playRaidVictory,
+  setSoundEnabled,
+  subscribeSoundChange
+} from './sfx.js';
 
 const activeRaidInstances = new Set();
 
@@ -37,40 +50,6 @@ export function resolveBossArchetype(subject) {
   const key = String(subject || '').trim().toLowerCase();
   if (BOSS_ARCHETYPES[key]) return BOSS_ARCHETYPES[key];
   return { kind: 'glitch', title: 'Glitch-Core', subtitle: `${subject || 'Syllabus'} Warden` };
-}
-
-function createTinyAudio(enabledRef) {
-  let ctx = null;
-  const playTone = (freq, durationSec, type = 'triangle', gainVal = 0.06) => {
-    if (!enabledRef.value) return;
-    try {
-      const AudioCtx = window.AudioContext || window.webkitAudioContext;
-      if (!AudioCtx) return;
-      if (!ctx) ctx = new AudioCtx();
-      if (ctx.state === 'suspended') {
-        ctx.resume().catch(() => {});
-      }
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = type;
-      osc.frequency.setValueAtTime(freq, ctx.currentTime);
-      gain.gain.setValueAtTime(gainVal, ctx.currentTime);
-      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + durationSec);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start();
-      osc.stop(ctx.currentTime + durationSec);
-    } catch {
-      // Audio unavailable — ignore silently
-    }
-  };
-  const close = () => {
-    if (ctx && typeof ctx.close === 'function') {
-      ctx.close().catch(() => {});
-      ctx = null;
-    }
-  };
-  return { playTone, close };
 }
 
 function buildStaticBackdropCanvas(accentColor) {
@@ -411,8 +390,10 @@ export function openBossRaidOverlay({
     window.matchMedia &&
     window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-  const soundEnabled = { value: false };
-  const audio = createTinyAudio(soundEnabled);
+  let soundInputRef = null;
+  const unsubSound = subscribeSoundChange((enabled) => {
+    if (soundInputRef) soundInputRef.checked = enabled;
+  });
   const instanceToken = Symbol('raid');
   activeRaidInstances.add(instanceToken);
 
@@ -657,6 +638,7 @@ export function openBossRaidOverlay({
         const travelTime = (b.y - BOSS_Y) / 480;
         b.vx = (sim.bossX - b.x) / Math.max(0.2, travelTime);
         b.dmg = 15;
+        playRaidBolt();
         return;
       }
     }
@@ -759,7 +741,7 @@ export function openBossRaidOverlay({
     if (next !== sim.playerLane) {
       sim.playerLane = next;
       sim.hasMoved = true;
-      audio.playTone(360, 0.05, 'sine', 0.03);
+      playRaidDodge();
     }
   }
 
@@ -768,7 +750,7 @@ export function openBossRaidOverlay({
     sim.superMeter = 0;
     sim.superFlashTimer = 0.25;
     if (!reducedMotion) sim.shakeTimer = 0.25;
-    audio.playTone(620, 0.18, 'sawtooth', 0.07);
+    playRaidSuper();
 
     let cleared = 0;
     for (let i = 0; i < MAX_ENEMY_PROJ; i += 1) {
@@ -797,10 +779,13 @@ export function openBossRaidOverlay({
     sim.slowMoTimer = reducedMotion ? 0.05 : 0.5;
     sim.score += Math.round(sim.timeLeftSec * 25) + sim.hearts * 120;
     spawnBurst(LOGICAL_W / 2, BOSS_Y, 28, '#34D399');
-    audio.playTone(740, 0.25, 'triangle', 0.08);
+    playRaidVictory();
   }
 
   function finishRound(won) {
+    if (!won) {
+      playRaidDefeat();
+    }
     setBodyState('gameover');
     canvas.style.touchAction = '';
     pauseBtn.hidden = true;
@@ -850,12 +835,12 @@ export function openBossRaidOverlay({
     });
     const soundInput = el('input', {
       type: 'checkbox',
-      checked: soundEnabled.value,
+      checked: isSoundEnabled(),
       onChange: () => {
-        soundEnabled.value = soundInput.checked;
-        if (soundEnabled.value) audio.playTone(520, 0.08, 'sine', 0.04);
+        setSoundEnabled(soundInput.checked);
       }
     });
+    soundInputRef = soundInput;
 
     const card = el('div', { className: 'raid-modal-card' }, [
       el('div', { className: 'raid-mode-badge', textContent: currentIsPractice ? 'PRACTICE (NO REWARDS)' : dailyAlreadyClaimed ? 'DAILY REWARD ALREADY CLAIMED TODAY' : 'DAILY BOSS RAID' }),
@@ -1112,6 +1097,7 @@ export function openBossRaidOverlay({
         sim.bossHitFlash = 0.08;
         sim.score += 12;
         spawnBurst(b.x, BOSS_Y + 18, 4, accent.color);
+        playRaidHit();
         if (sim.bossHp <= 0 && !sim.pendingVictory) {
           triggerWinSequence();
         }
@@ -1137,7 +1123,7 @@ export function openBossRaidOverlay({
         if (!reducedMotion) sim.shakeTimer = 0.2;
         spawnBurst(sim.playerX, PLAYER_Y, 12, '#F472B6');
         spawnFloatText(sim.playerX, PLAYER_Y - 24, '-1 ❤️', '#F472B6');
-        audio.playTone(170, 0.16, 'sawtooth', 0.08);
+        playRaidHurt();
         if (sim.hearts <= 0) {
           finishRound(false);
           return;
@@ -1163,7 +1149,7 @@ export function openBossRaidOverlay({
         sim.superMeter = Math.min(100, sim.superMeter + 25);
         spawnBurst(o.x, o.y, 10, '#FBBF24');
         spawnFloatText(o.x, o.y - 16, '+100 ORB', '#FBBF24');
-        audio.playTone(540, 0.09, 'sine', 0.06);
+        playRaidOrb();
       } else if (o.y > LOGICAL_H + 24) {
         o.active = false;
       }
@@ -1422,7 +1408,8 @@ export function openBossRaidOverlay({
     canvas.style.touchAction = '';
     document.body.style.overflow = prevOverflow;
     delete document.body.dataset.state;
-    audio.close();
+    unsubSound();
+    soundInputRef = null;
     activeRaidInstances.delete(instanceToken);
     if (overlay.isConnected) overlay.remove();
   }

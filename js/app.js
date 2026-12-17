@@ -79,6 +79,21 @@ import {
   wireGlobalModalEvents
 } from './ui.js';
 import { openBossRaidOverlay } from './raid.js';
+import {
+  isSoundEnabled,
+  playAchievement,
+  playBossDefeated,
+  playDelete,
+  playError,
+  playMissionLogged,
+  playTargetSaved,
+  playTimerComplete,
+  playTimerStart,
+  playUiTap,
+  subscribeSoundChange,
+  toggleSoundEnabled,
+  unlockAudio
+} from './sfx.js';
 import { runSelfTestSuite } from './selftest.js';
 
 const TABS = ['hud', 'skills', 'log', 'missions', 'settings'];
@@ -115,7 +130,8 @@ const appState = {
     dirty: false
   },
   isSubmittingMission: false,
-  timerIntervalId: null
+  timerIntervalId: null,
+  lastRenderedTab: null
 };
 
 function getActiveProfile() {
@@ -161,6 +177,9 @@ function syncBossLockAndAchievements(silent = false) {
   }
   appState.profileData.unlockedAchievements = Array.from(existing);
   if (!silent) {
+    if (newlyUnlocked.length > 0) {
+      playAchievement();
+    }
     for (const ach of newlyUnlocked) {
       showToast(`Achievement Unlocked: ${ach.title}!`, 'success', 4200);
     }
@@ -252,8 +271,19 @@ function renderChrome() {
     }
   });
 
+  const tabChanged = appState.lastRenderedTab !== appState.activeTab;
+  appState.lastRenderedTab = appState.activeTab;
+
   document.querySelectorAll('[data-panel]').forEach((panel) => {
-    panel.hidden = panel.getAttribute('data-panel') !== appState.activeTab;
+    const isCurrent = panel.getAttribute('data-panel') === appState.activeTab;
+    panel.hidden = !isCurrent;
+    if (isCurrent && tabChanged) {
+      panel.classList.remove('tab-entering');
+      void panel.offsetWidth;
+      panel.classList.add('tab-entering');
+    } else if (!isCurrent) {
+      panel.classList.remove('tab-entering');
+    }
   });
 }
 
@@ -419,6 +449,7 @@ function loadSampleDatasetIntoProfile() {
   syncBossLockAndAchievements(false);
   persistActiveProfileData();
   renderAll();
+  playTargetSaved();
   showToast('Sample missions loaded (topics prefixed "Sample:").', 'success');
 }
 
@@ -493,12 +524,14 @@ function renderHudView() {
               targetInput.setAttribute('aria-invalid', 'true');
               targetErrEl.textContent = res.error;
               targetErrEl.hidden = false;
+              playError();
               return;
             }
             appState.profileData.weeklyTargetHours = res.value;
             syncBossLockAndAchievements(false);
             persistActiveProfileData();
             renderAll();
+            playTargetSaved();
             showToast(`Weekly target set to ${res.value}h.`, 'success');
           }
         },
@@ -514,7 +547,7 @@ function renderHudView() {
   }
 
   stack.appendChild(
-    el('section', { className: 'hud-panel', 'aria-label': 'Command alerts' }, [
+    el('section', { className: 'hud-panel hud-panel--primary', 'aria-label': 'Command alerts' }, [
       el('div', { className: 'panel-header' }, [
         el('h2', { className: 'panel-title', textContent: 'COMMAND ALERTS' }),
         el('span', { className: 'panel-sub', textContent: `${alerts.length} active` })
@@ -563,7 +596,7 @@ function renderHudView() {
 
   // 2. KPI Strip
   const weekHoursValEl = el('p', { className: 'kpi-value', textContent: formatMinutes(weekMins) });
-  animateCounter(weekHoursValEl, weekMins, (m) => formatMinutes(m), 260);
+  animateCounter(weekHoursValEl, weekMins, (m) => formatMinutes(m), 460);
   const kpiCards = [
     el('div', { className: 'kpi-card' }, [
       el('p', { className: 'kpi-label', textContent: 'Hours this week' }),
@@ -620,10 +653,12 @@ function renderHudView() {
   // Left Column: Weekly Target + Weekly Bar Chart + Daily Quests
   const leftCol = el('div', { className: 'stack' });
 
-  // Weekly Target Panel
-  const targetFillClass = goal.reached ? 'progress-fill progress-fill--green' : 'progress-fill';
+  // Weekly Target Panel (animated progress bar glow)
+  const targetFillClass = goal.reached
+    ? 'progress-fill progress-fill--green progress-fill--target'
+    : 'progress-fill progress-fill--target';
   leftCol.appendChild(
-    el('section', { className: `hud-panel ${goal.reached ? 'hud-panel--green' : ''}` }, [
+    el('section', { className: `hud-panel hud-panel--primary ${goal.reached ? 'hud-panel--green' : ''}` }, [
       el('div', { className: 'panel-header' }, [
         el('h2', { className: 'panel-title', textContent: 'WEEKLY TARGET' }),
         el('span', {
@@ -631,7 +666,7 @@ function renderHudView() {
           textContent: goal.hasTarget ? `${goal.targetHours}h (${goal.targetMinutes}m)` : 'Not set'
         })
       ]),
-      el('div', { className: 'progress-track', role: 'progressbar', 'aria-valuenow': goal.barPercent, 'aria-valuemin': 0, 'aria-valuemax': 100 }, [
+      el('div', { className: 'progress-track progress-track--target', role: 'progressbar', 'aria-valuenow': goal.barPercent, 'aria-valuemin': 0, 'aria-valuemax': 100 }, [
         el('div', { className: targetFillClass, style: `width: ${goal.barPercent}%` })
       ]),
       el('div', { className: 'progress-meta' }, [
@@ -666,7 +701,9 @@ function renderHudView() {
     questList.appendChild(
       el('div', { className: `quest-item ${q.done ? 'quest-item--done' : ''}` }, [
         el('div', { className: 'quest-head' }, [
-          el('span', { className: 'quest-title', textContent: q.title }),
+          el('div', { className: 'quest-title-wrap' }, [
+            el('span', { className: 'quest-title', textContent: q.title })
+          ]),
           el('span', {
             className: 'quest-status',
             textContent: q.done ? '✓ Complete' : `${q.progress}/${q.target} ${q.unit}`
@@ -698,7 +735,10 @@ function renderHudView() {
           type: 'button',
           className: 'btn btn-primary btn-sm',
           id: 'hud-start-raid-btn',
-          onClick: () => launchBossRaid(false)
+          onClick: () => {
+            playUiTap();
+            launchBossRaid(false);
+          }
         },
         raidQuest.completedToday ? 'Replay Raid (practice)' : 'Start Raid'
       )
@@ -711,7 +751,10 @@ function renderHudView() {
         type: 'button',
         className: 'btn btn-secondary btn-sm',
         id: 'hud-practice-raid-btn',
-        onClick: () => launchBossRaid(true)
+        onClick: () => {
+          playUiTap();
+          launchBossRaid(true);
+        }
       },
       'Practice raid'
     ),
@@ -721,7 +764,9 @@ function renderHudView() {
   questList.appendChild(
     el('div', { className: raidItemClass, id: 'quest-boss-raid-card' }, [
       el('div', { className: 'quest-head' }, [
-        el('span', { className: 'quest-title', textContent: raidQuest.title }),
+        el('div', { className: 'quest-title-wrap' }, [
+          el('span', { className: 'quest-title', textContent: raidQuest.title })
+        ]),
         el('span', {
           className: 'quest-status',
           textContent: raidQuest.completedToday
@@ -773,7 +818,7 @@ function renderHudView() {
           el(
             'div',
             { className: 'confetti-bits', 'aria-hidden': 'true' },
-            [0, 1, 2, 3, 4].map(() => el('span', { className: 'confetti-bit' }))
+            Array.from({ length: 10 }, () => el('span', { className: 'confetti-bit' }))
           ),
           el('strong', { textContent: `Boss defeated! ${boss.subject} conquered for this week.` }),
           el('p', {
@@ -907,7 +952,9 @@ function renderSkillsView() {
     skillNodes.push(
       el('section', { className: 'hud-panel' }, [
         el('div', { className: 'empty-state' }, [
-          el('p', { textContent: 'No subject skills unlocked yet. Log a mission to earn XP.' }),
+          createCyberOwlSvg(),
+          el('h2', { className: 'panel-title', textContent: 'NO SUBJECT SKILLS UNLOCKED YET' }),
+          el('p', { textContent: 'Log a focused study mission to earn XP and start leveling your subjects.' }),
           el('button', { type: 'button', className: 'btn btn-primary', onClick: () => navigateToTab('log') }, 'Log my first mission')
         ])
       ])
@@ -1249,6 +1296,7 @@ function buildMissionForm({ initialValues, submitLabel, existingCount, isEdit, o
 
     if (!result.valid) {
       if (!isEdit) appState.logDraft.errors = result.errors;
+      playError();
       const firstBad = form.querySelector('[aria-invalid="true"]');
       if (firstBad && typeof firstBad.focus === 'function') firstBad.focus();
       return;
@@ -1280,6 +1328,7 @@ function commitNewMission(cleaned) {
     .filter((e) => e.subject === canonicalSubject)
     .reduce((acc, e) => acc + (Number(e.minutes) || 0), 0);
   const prevSkillLv = xpToLevel(prevSkillXp).level;
+  const prevBoss = bossHP(appState.profileData.entries, appState.profileData.bossSubject, appState.todayStr);
 
   const entry = {
     id: generateId(),
@@ -1313,6 +1362,7 @@ function commitNewMission(cleaned) {
   const newTotalXp = prevTotalXp + cleaned.minutes;
   const newOverallLv = xpToLevel(newTotalXp).level;
   const newSkillLv = xpToLevel(prevSkillXp + cleaned.minutes).level;
+  const newBoss = bossHP(appState.profileData.entries, appState.profileData.bossSubject, appState.todayStr);
 
   if (newOverallLv > prevOverallLv) {
     showLevelUpModal({
@@ -1326,6 +1376,10 @@ function commitNewMission(cleaned) {
       title: `${canonicalSubject} reached Level ${newSkillLv}`,
       detail: `You earned +${cleaned.minutes} XP in ${canonicalSubject}.`
     });
+  } else if (!prevBoss.defeated && newBoss.defeated) {
+    playBossDefeated();
+  } else {
+    playMissionLogged();
   }
 }
 
@@ -1360,6 +1414,7 @@ function completeFocusSprintIfDue(nowMs = Date.now()) {
   persistActiveProfileData();
 
   showToast(`Focus sprint (${timer.durationMins}m) complete! Counts toward your daily focus goal. Tap "Log this as a mission" for XP.`, 'success', 5500);
+  playTimerComplete();
   return true;
 }
 
@@ -1375,6 +1430,7 @@ function startFocusSprintWithDuration(mins) {
   };
   persistActiveProfileData();
   navigateToTab('log');
+  playTimerStart();
   showToast(`${duration}-minute focus timer started.`, 'info');
 }
 
@@ -1433,6 +1489,7 @@ function renderLogView() {
             timer.status = 'idle';
             timer.endAt = null;
             persistActiveProfileData();
+            playUiTap();
             renderLogView();
           }
         },
@@ -1454,6 +1511,7 @@ function renderLogView() {
             timer.status = 'paused';
             timer.endAt = null;
             persistActiveProfileData();
+            playUiTap();
             renderLogView();
           }
         },
@@ -1473,6 +1531,7 @@ function renderLogView() {
             timer.endAt = Date.now() + ms;
             timer.remainingMs = ms;
             persistActiveProfileData();
+            playTimerStart();
             renderLogView();
           }
         },
@@ -1492,6 +1551,7 @@ function renderLogView() {
           timer.endAt = null;
           timer.remainingMs = timer.durationMins * 60 * 1000;
           persistActiveProfileData();
+          playUiTap();
           renderLogView();
         }
       },
@@ -1596,6 +1656,7 @@ function openEditMissionModal(entry) {
             persistActiveProfileData();
             close();
             renderAll();
+            playTargetSaved();
             showToast('Mission updated.', 'success');
           }
         })
@@ -1892,6 +1953,7 @@ function renderMissionsListOnly() {
                   syncBossLockAndAchievements(true);
                   persistActiveProfileData();
                   renderAll();
+                  playDelete();
                   showToast('Mission deleted.', 'info');
                 }
               },
@@ -2043,6 +2105,7 @@ function renderSettingsView() {
           targetInput.setAttribute('aria-invalid', 'true');
           targetErrEl.textContent = res.error;
           targetErrEl.hidden = false;
+          playError();
           return;
         }
         targetInput.removeAttribute('aria-invalid');
@@ -2051,6 +2114,7 @@ function renderSettingsView() {
         syncBossLockAndAchievements(false);
         persistActiveProfileData();
         renderAll();
+        playTargetSaved();
         showToast(res.value ? `Weekly target saved (${res.value}h).` : 'Weekly target cleared.', 'success');
       }
     },
@@ -2139,12 +2203,16 @@ function renderSettingsView() {
         if (!focusRes.valid) focusGoalInput.setAttribute('aria-invalid', 'true');
         else focusGoalInput.removeAttribute('aria-invalid');
 
-        if (!examRes.valid || !focusRes.valid) return;
+        if (!examRes.valid || !focusRes.valid) {
+          playError();
+          return;
+        }
 
         appState.profileData.exam = examRes.cleaned;
         appState.profileData.dailyFocusGoalMins = focusRes.value;
         persistActiveProfileData();
         renderAll();
+        playTargetSaved();
         showToast('Exam countdown and focus goal saved.', 'success');
       }
     },
@@ -2335,9 +2403,27 @@ function renderSettingsView() {
             type: 'button',
             className: 'btn btn-secondary',
             id: 'settings-practice-raid-btn',
-            onClick: () => launchBossRaid(true)
+            onClick: () => {
+              playUiTap();
+              launchBossRaid(true);
+            }
           },
           'Practice raid'
+        ),
+        el(
+          'button',
+          {
+            type: 'button',
+            className: 'btn btn-ghost',
+            id: 'settings-sound-toggle',
+            'aria-pressed': isSoundEnabled() ? 'true' : 'false',
+            onClick: () => {
+              const next = toggleSoundEnabled();
+              renderSettingsView();
+              showToast(next ? 'Sound effects enabled.' : 'Sound effects muted.', 'info');
+            }
+          },
+          isSoundEnabled() ? 'Sound Effects: On' : 'Sound Effects: Muted'
         ),
         el('span', { className: 'field-hint', textContent: 'Practice (no rewards)' })
       ])
@@ -2735,13 +2821,140 @@ function startTimersAndWatchers() {
   }, 120000);
 }
 
+const SIDEBAR_COLLAPSED_KEY = 'raidmode:v1:sidebarCollapsed';
+
+function applySidebarCollapsedState(collapsed) {
+  const rail = document.getElementById('side-rail');
+  const toggleBtn = document.getElementById('rail-collapse-btn');
+  if (!rail || !toggleBtn) return;
+
+  rail.classList.toggle('is-collapsed', collapsed);
+  toggleBtn.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+  toggleBtn.setAttribute('aria-label', collapsed ? 'Expand navigation sidebar' : 'Collapse navigation sidebar');
+  toggleBtn.setAttribute('title', collapsed ? 'Expand sidebar' : 'Collapse sidebar');
+}
+
+function initSidebarCollapse() {
+  let collapsed = false;
+  try {
+    collapsed = window.localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === '1';
+  } catch {
+    collapsed = false;
+  }
+  applySidebarCollapsedState(collapsed);
+
+  const toggleBtn = document.getElementById('rail-collapse-btn');
+  if (!toggleBtn) return;
+
+  toggleBtn.addEventListener('click', () => {
+    const rail = document.getElementById('side-rail');
+    const nextCollapsed = !rail?.classList.contains('is-collapsed');
+    applySidebarCollapsedState(nextCollapsed);
+    try {
+      window.localStorage.setItem(SIDEBAR_COLLAPSED_KEY, nextCollapsed ? '1' : '0');
+    } catch {
+      // Ignore storage errors cleanly in restricted browsing modes
+    }
+  });
+}
+
+function syncHeaderSoundButton(enabled) {
+  const btn = document.getElementById('sound-toggle-btn');
+  const label = document.getElementById('sound-toggle-label');
+  if (!btn) return;
+  const onIcon = btn.querySelector('.sound-icon--on');
+  const offIcon = btn.querySelector('.sound-icon--off');
+  btn.setAttribute('aria-pressed', enabled ? 'true' : 'false');
+  btn.setAttribute('aria-label', enabled ? 'Mute sound effects' : 'Enable sound effects');
+  btn.setAttribute('title', enabled ? 'Sound effects on' : 'Sound effects muted');
+  if (label) label.textContent = enabled ? 'SFX On' : 'Muted';
+  if (onIcon) onIcon.hidden = !enabled;
+  if (offIcon) offIcon.hidden = enabled;
+
+  const settingsBtn = document.getElementById('settings-sound-toggle');
+  if (settingsBtn) {
+    settingsBtn.setAttribute('aria-pressed', enabled ? 'true' : 'false');
+    settingsBtn.textContent = enabled ? 'Sound Effects: On' : 'Sound Effects: Muted';
+  }
+}
+
+/**
+ * Sequences the 3-stage product-launch intro:
+ * Stage 1 (0–3.15s): Supersonic jet overhead fly-by
+ * Stage 2 (3.15–5.2s): RAIDMODE logo lock-on & light sweep
+ * Stage 3 (5.2–5.9s): Smooth overlay exit + HUD reveal + DOM cleanup
+ */
+function initIntroSequence() {
+  const overlay = document.getElementById('intro-overlay');
+  if (!overlay) {
+    document.body.classList.add('hud-ready');
+    return;
+  }
+
+  const reducedMotion =
+    typeof window !== 'undefined' &&
+    window.matchMedia &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  const params = new URLSearchParams(window.location.search);
+  if (reducedMotion || params.get('autostart') === '1') {
+    overlay.hidden = true;
+    document.body.classList.remove('intro-playing');
+    document.body.classList.add('hud-ready');
+    return;
+  }
+
+  document.body.classList.add('intro-playing');
+
+  // Stage 2: Trigger RAIDMODE logo reveal immediately after jet clears screen (3.2s)
+  const tLogo = window.setTimeout(() => {
+    overlay.classList.add('stage-logo');
+  }, 3200);
+
+  // Stage 3: Fade out intro overlay & reveal the HUD underneath (5.25s)
+  const tReveal = window.setTimeout(() => {
+    overlay.classList.add('stage-exit', 'hidden');
+    document.body.classList.remove('intro-playing');
+    document.body.classList.add('hud-ready');
+  }, 5250);
+
+  // Cleanup: Hide overlay from layout tree once exit transition completes (5.95s)
+  const tCleanup = window.setTimeout(() => {
+    overlay.hidden = true;
+    overlay.classList.remove('stage-logo', 'stage-exit');
+  }, 5950);
+
+  window.addEventListener(
+    'pagehide',
+    () => {
+      window.clearTimeout(tLogo);
+      window.clearTimeout(tReveal);
+      window.clearTimeout(tCleanup);
+    },
+    { once: true }
+  );
+}
+
 function bootstrap() {
+  initIntroSequence();
+
   const params = new URLSearchParams(window.location.search);
   if (params.get('selftest') === '1') {
     runSelfTestSuite();
   }
 
   wireGlobalModalEvents();
+  initSidebarCollapse();
+
+  document.addEventListener('pointerdown', unlockAudio, { passive: true, once: true });
+  document.addEventListener('keydown', unlockAudio, { passive: true, once: true });
+
+  syncHeaderSoundButton(isSoundEnabled());
+  subscribeSoundChange(syncHeaderSoundButton);
+  document.getElementById('sound-toggle-btn')?.addEventListener('click', () => {
+    const next = toggleSoundEnabled();
+    showToast(next ? 'Sound effects enabled.' : 'Sound effects muted.', 'info');
+  });
 
   appState.registry = loadProfilesRegistry();
   appState.profileData = loadProfileData(getActiveProfile().id);
@@ -2758,11 +2971,18 @@ function bootstrap() {
 
   window.addEventListener('hashchange', () => {
     appState.activeTab = getTabFromHash();
+    playUiTap();
     renderAll();
   });
 
-  document.getElementById('profile-chip-btn')?.addEventListener('click', openProfileSwitcherModal);
-  document.getElementById('rail-how-btn')?.addEventListener('click', openHowItWorksModal);
+  document.getElementById('profile-chip-btn')?.addEventListener('click', () => {
+    playUiTap();
+    openProfileSwitcherModal();
+  });
+  document.getElementById('rail-how-btn')?.addEventListener('click', () => {
+    playUiTap();
+    openHowItWorksModal();
+  });
 
   renderAll();
   maybeShowWelcomeBackPopup();

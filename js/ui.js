@@ -2,6 +2,7 @@
 // Strictly avoids innerHTML with any user-supplied text.
 
 import { formatMinutes } from './dates.js';
+import { playLevelUp } from './sfx.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
@@ -222,7 +223,8 @@ export function confirmModal({ title, message, confirmLabel = 'Confirm', cancelL
   });
 }
 
-export function animateCounter(elNode, targetNumber, formatter, durationMs = 280) {
+// Smoother easeOutQuart count-up curve for mission-control KPI metrics
+export function animateCounter(elNode, targetNumber, formatter, durationMs = 460) {
   if (!elNode) return;
   const target = Math.max(0, Number(targetNumber) || 0);
   const reduced =
@@ -241,7 +243,7 @@ export function animateCounter(elNode, targetNumber, formatter, durationMs = 280
   const step = (now) => {
     if (!elNode.isConnected) return;
     const t = Math.min(1, (now - startTime) / durationMs);
-    const eased = 1 - (1 - t) * (1 - t);
+    const eased = 1 - Math.pow(1 - t, 4);
     const cur = Math.round(prev + (target - prev) * eased);
     elNode.textContent = formatter(cur);
     if (t < 1) {
@@ -277,7 +279,7 @@ export function createTrophySvg(tier) {
       svgEl('circle', { cx: '40', cy: '40', r: '34', fill: palette.glow }),
       svgEl('path', {
         d: 'M26 20 H54 V34 C54 44 47 50 40 50 C33 50 26 44 26 34 Z',
-        fill: '#0E1627',
+        fill: '#0B1120',
         stroke: palette.stroke,
         'stroke-width': '3'
       }),
@@ -296,17 +298,18 @@ export function createTrophySvg(tier) {
 }
 
 export function showLevelUpModal({ heading, title, detail }) {
+  playLevelUp();
   openModal({
     title: heading,
     renderContent: (body, close) => {
       const confettiBits = el(
         'div',
         { className: 'confetti-bits', 'aria-hidden': 'true' },
-        [0, 1, 2, 3, 4, 5, 6, 7].map(() => el('span', { className: 'confetti-bit' }))
+        Array.from({ length: 10 }, () => el('span', { className: 'confetti-bit' }))
       );
 
       const emblem = svgEl('svg', { viewBox: '0 0 80 80', width: '68', height: '68', 'aria-hidden': 'true', style: 'margin: 0 auto 6px; display: block;' }, [
-        svgEl('polygon', { points: '40,4 72,22 72,58 40,76 8,58 8,22', fill: '#0E1627', stroke: '#FBBF24', 'stroke-width': '3' }),
+        svgEl('polygon', { points: '40,4 72,22 72,58 40,76 8,58 8,22', fill: '#0B1120', stroke: '#FBBF24', 'stroke-width': '3' }),
         svgEl('polygon', { points: '40,16 46,32 62,34 50,44 53,60 40,52 27,60 30,44 18,34 34,32', fill: '#22D3EE' })
       ]);
 
@@ -403,83 +406,158 @@ export function showWelcomeBackPopup({ briefing, onStartFocus, onLogMission }) {
   region.appendChild(popup);
 }
 
-// Upgraded tactical cyber-owl mascot with visor optics and armored crest
+// Improvement: Bespoke geometric cyber-owl SVG aligned to #070B14 / #0F172A / #141D30 surfaces
+// with corner reticle ticks, faceted visor armor, and balanced dual-optic cyan glow.
 export function createCyberOwlSvg() {
   return svgEl(
     'svg',
     {
       viewBox: '0 0 120 120',
-      width: '96',
-      height: '96',
+      width: '108',
+      height: '108',
       role: 'img',
       'aria-label': 'RAIDMODE cyber-owl mascot'
     },
     [
+      svgEl('defs', {}, [
+        svgEl('linearGradient', { id: 'owlHullGrad', x1: '0', y1: '0', x2: '0', y2: '1' }, [
+          svgEl('stop', { offset: '0%', 'stop-color': '#141D30' }),
+          svgEl('stop', { offset: '100%', 'stop-color': '#070B14' })
+        ]),
+        svgEl('linearGradient', { id: 'owlCyanGrad', x1: '0', y1: '0', x2: '1', y2: '1' }, [
+          svgEl('stop', { offset: '0%', 'stop-color': '#67E8F9' }),
+          svgEl('stop', { offset: '100%', 'stop-color': '#22D3EE' })
+        ]),
+        svgEl('radialGradient', { id: 'owlAuraGrad', cx: '50%', cy: '46%', r: '50%' }, [
+          svgEl('stop', { offset: '0%', 'stop-color': '#22D3EE', 'stop-opacity': '0.26' }),
+          svgEl('stop', { offset: '100%', 'stop-color': '#22D3EE', 'stop-opacity': '0' })
+        ])
+      ]),
+      // Ambient radial aura + tactical corner reticle ticks
+      svgEl('circle', { cx: '60', cy: '58', r: '52', fill: 'url(#owlAuraGrad)' }),
+      svgEl('circle', {
+        cx: '60',
+        cy: '60',
+        r: '51',
+        fill: 'none',
+        stroke: 'rgba(34,211,238,0.2)',
+        'stroke-width': '1',
+        'stroke-dasharray': '4 5'
+      }),
+      svgEl('path', {
+        d: 'M14 22 V14 H22 M98 14 H106 V22 M14 98 V106 H22 M98 106 H106 V98',
+        fill: 'none',
+        stroke: 'rgba(34,211,238,0.45)',
+        'stroke-width': '1.4',
+        'stroke-linecap': 'round'
+      }),
+      // Outer faceted shield
       svgEl('polygon', {
-        points: '60,6 104,30 104,90 60,114 16,90 16,30',
-        fill: '#0A1222',
+        points: '60,9 101,30 101,85 60,111 19,85 19,30',
+        fill: 'url(#owlHullGrad)',
+        stroke: 'url(#owlCyanGrad)',
+        'stroke-width': '2.1'
+      }),
+      // Inner chamfered frame
+      svgEl('polygon', {
+        points: '60,15 95,34 95,81 60,104 25,81 25,34',
+        fill: 'none',
+        stroke: 'rgba(148,163,184,0.22)',
+        'stroke-width': '1'
+      }),
+      // Swept tactical ear tufts
+      svgEl('polygon', {
+        points: '25,36 42,19 52,37 36,42',
+        fill: '#141D30',
         stroke: '#22D3EE',
-        'stroke-width': '2.5'
+        'stroke-width': '1.8',
+        'stroke-linejoin': 'round'
       }),
       svgEl('polygon', {
-        points: '26,34 46,20 54,38',
-        fill: '#131D33',
+        points: '95,36 78,19 68,37 84,42',
+        fill: '#141D30',
         stroke: '#22D3EE',
-        'stroke-width': '2'
+        'stroke-width': '1.8',
+        'stroke-linejoin': 'round'
       }),
+      // Gold brow crest plate
       svgEl('polygon', {
-        points: '94,34 74,20 66,38',
-        fill: '#131D33',
-        stroke: '#22D3EE',
-        'stroke-width': '2'
+        points: '46,36 60,29 74,36 60,44',
+        fill: '#0F172A',
+        stroke: '#FBBF24',
+        'stroke-width': '1.6'
       }),
-      // Tactical visor band
-      svgEl('rect', {
-        x: '28',
-        y: '44',
-        width: '64',
-        height: '22',
-        rx: '6',
+      // Recessed visor housing
+      svgEl('path', {
+        d: 'M28 46 L42 42 L78 42 L92 46 L88 66 L70 70 L50 70 L32 66 Z',
         fill: '#070B14',
         stroke: '#22D3EE',
-        'stroke-width': '2'
+        'stroke-width': '2',
+        'stroke-linejoin': 'round'
       }),
-      svgEl('circle', { cx: '45', cy: '55', r: '5', fill: '#22D3EE' }),
-      svgEl('circle', { cx: '75', cy: '55', r: '5', fill: '#22D3EE' }),
-      svgEl('line', { x1: '52', y1: '55', x2: '68', y2: '55', stroke: '#FBBF24', 'stroke-width': '2' }),
-      svgEl('polygon', { points: '54,68 66,68 60,79', fill: '#FBBF24' }),
+      // Dual-ring cyan optics
+      svgEl('circle', { cx: '45', cy: '56', r: '8', fill: 'rgba(34,211,238,0.16)', stroke: '#22D3EE', 'stroke-width': '1.5' }),
+      svgEl('circle', { cx: '45', cy: '56', r: '3.5', fill: '#67E8F9' }),
+      svgEl('circle', { cx: '75', cy: '56', r: '8', fill: 'rgba(34,211,238,0.16)', stroke: '#22D3EE', 'stroke-width': '1.5' }),
+      svgEl('circle', { cx: '75', cy: '56', r: '3.5', fill: '#67E8F9' }),
+      // Optical bridge + diamond beak
+      svgEl('line', { x1: '55', y1: '55', x2: '65', y2: '55', stroke: '#FBBF24', 'stroke-width': '1.8', 'stroke-linecap': 'round' }),
+      svgEl('polygon', { points: '55,66 65,66 60,79', fill: '#FBBF24' }),
+      // Wing chevrons
       svgEl('path', {
-        d: 'M34 88 L60 98 L86 88',
+        d: 'M32 76 L60 88 L88 76',
         fill: 'none',
         stroke: '#34D399',
-        'stroke-width': '2.5',
-        'stroke-linecap': 'round'
+        'stroke-width': '2',
+        'stroke-linecap': 'round',
+        'stroke-linejoin': 'round'
+      }),
+      svgEl('path', {
+        d: 'M40 87 L60 96 L80 87',
+        fill: 'none',
+        stroke: 'rgba(34,211,238,0.55)',
+        'stroke-width': '1.6',
+        'stroke-linecap': 'round',
+        'stroke-linejoin': 'round'
       })
     ]
   );
 }
 
-// Hand-drawn SVG vertical bar chart: "Hours per subject, last 7 days"
+// Empty chart radar pulse glyph
+function createEmptyChartGlyph() {
+  return el('div', { className: 'empty-scan-pulse', 'aria-hidden': 'true' }, [
+    svgEl('svg', { width: '22', height: '22', viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', 'stroke-width': '2', 'stroke-linecap': 'round' }, [
+      svgEl('circle', { cx: '12', cy: '12', r: '8', opacity: '0.45' }),
+      svgEl('path', { d: 'M12 4 A8 8 0 0 1 20 12' }),
+      svgEl('circle', { cx: '12', cy: '12', r: '2.2', fill: 'currentColor' })
+    ])
+  ]);
+}
+
+// Improvement: Tighter 390x224 viewBox boosts label legibility at 360px mobile without overlap,
+// softer translucent fills, faint grid lines, and crisp tabular numeric labels.
 export function createWeeklyBarChartSvg(perSubjectWeek) {
   if (!perSubjectWeek || perSubjectWeek.length === 0) {
-    return el('div', { className: 'empty-state' }, [
+    return el('div', { className: 'empty-state empty-state--chart' }, [
+      createEmptyChartGlyph(),
       el('p', { textContent: 'No sessions logged in the last 7 days yet. Log a mission to populate this chart.' })
     ]);
   }
 
-  const width = 460;
-  const height = 240;
-  const padLeft = 36;
+  const width = 390;
+  const height = 224;
+  const padLeft = 38;
   const padRight = 14;
-  const padTop = 26;
-  const padBottom = 56;
+  const padTop = 30;
+  const padBottom = 50;
   const plotW = width - padLeft - padRight;
   const plotH = height - padTop - padBottom;
 
   const maxMinutes = Math.max(60, ...perSubjectWeek.map((s) => s.minutes));
   const count = perSubjectWeek.length;
   const slotW = plotW / count;
-  const barW = Math.min(44, Math.max(18, slotW * 0.56));
+  const barW = Math.min(38, Math.max(16, slotW * 0.54));
 
   const svg = svgEl('svg', {
     class: 'chart-svg',
@@ -488,7 +566,22 @@ export function createWeeklyBarChartSvg(perSubjectWeek) {
     'aria-label': 'Hours per subject, last 7 days'
   });
 
-  // Grid lines
+  // Softer translucent gradient bar fills matching cyan palette
+  svg.appendChild(
+    svgEl('defs', {}, [
+      svgEl('linearGradient', { id: 'raidBarPrimary', x1: '0', y1: '0', x2: '0', y2: '1' }, [
+        svgEl('stop', { offset: '0%', 'stop-color': '#67E8F9', 'stop-opacity': '0.88' }),
+        svgEl('stop', { offset: '50%', 'stop-color': '#22D3EE', 'stop-opacity': '0.68' }),
+        svgEl('stop', { offset: '100%', 'stop-color': '#0284C7', 'stop-opacity': '0.24' })
+      ]),
+      svgEl('linearGradient', { id: 'raidBarSecondary', x1: '0', y1: '0', x2: '0', y2: '1' }, [
+        svgEl('stop', { offset: '0%', 'stop-color': '#38BDF8', 'stop-opacity': '0.78' }),
+        svgEl('stop', { offset: '100%', 'stop-color': '#0369A1', 'stop-opacity': '0.2' })
+      ])
+    ])
+  );
+
+  // Faint horizontal grid lines (top, mid, bottom)
   for (let i = 0; i <= 2; i += 1) {
     const y = padTop + (plotH * i) / 2;
     svg.appendChild(
@@ -497,13 +590,13 @@ export function createWeeklyBarChartSvg(perSubjectWeek) {
         y1: y,
         x2: width - padRight,
         y2: y,
-        stroke: 'rgba(148,163,184,0.18)',
+        stroke: 'rgba(148,163,184,0.12)',
+        'stroke-dasharray': i < 2 ? '3 5' : null,
         'stroke-width': '1'
       })
     );
   }
 
-  // Baseline
   const baseY = padTop + plotH;
   svg.appendChild(
     svgEl('line', {
@@ -511,35 +604,34 @@ export function createWeeklyBarChartSvg(perSubjectWeek) {
       y1: baseY,
       x2: width - padRight,
       y2: baseY,
-      stroke: 'rgba(34,211,238,0.45)',
-      'stroke-width': '1.5'
+      stroke: 'rgba(148,163,184,0.3)',
+      'stroke-width': '1.2'
     })
   );
 
-  // Max axis label
+  // Clear Y-axis ticks (max, mid, 0h)
   const maxHrsLabel = `${(maxMinutes / 60).toFixed(1)}h`;
-  svg.appendChild(
-    svgEl('text', {
-      x: padLeft - 6,
-      y: padTop + 4,
-      fill: '#8A9BB5',
-      'font-size': '10',
-      'font-family': 'JetBrains Mono, monospace',
-      'text-anchor': 'end',
-      textContent: maxHrsLabel
-    })
-  );
-  svg.appendChild(
-    svgEl('text', {
-      x: padLeft - 6,
-      y: baseY,
-      fill: '#8A9BB5',
-      'font-size': '10',
-      'font-family': 'JetBrains Mono, monospace',
-      'text-anchor': 'end',
-      textContent: '0h'
-    })
-  );
+  const midHrsLabel = `${(maxMinutes / 120).toFixed(1)}h`;
+  [
+    { y: padTop + 4, text: maxHrsLabel },
+    { y: padTop + plotH / 2 + 4, text: midHrsLabel },
+    { y: baseY + 3, text: '0h' }
+  ].forEach((tick) => {
+    svg.appendChild(
+      svgEl('text', {
+        x: padLeft - 7,
+        y: tick.y,
+        fill: '#9DB0CA',
+        'font-size': '9.5',
+        'font-family': 'JetBrains Mono, monospace',
+        'text-anchor': 'end',
+        textContent: tick.text
+      })
+    );
+  });
+
+  const maxChars = count >= 6 ? 5 : count >= 4 ? 7 : 12;
+  const valFontSize = count >= 6 ? '9' : '10';
 
   perSubjectWeek.forEach((item, idx) => {
     const cx = padLeft + slotW * idx + slotW / 2;
@@ -547,25 +639,42 @@ export function createWeeklyBarChartSvg(perSubjectWeek) {
     const x = cx - barW / 2;
     const y = baseY - barH;
 
+    // Subtle vertical guide behind bar
+    svg.appendChild(
+      svgEl('line', {
+        x1: cx,
+        y1: padTop,
+        x2: cx,
+        y2: baseY,
+        stroke: 'rgba(148,163,184,0.06)',
+        'stroke-width': '1'
+      })
+    );
+
     svg.appendChild(
       svgEl('rect', {
         x,
         y,
         width: barW,
         height: barH,
-        rx: '4',
-        fill: idx === 0 ? '#22D3EE' : '#38BDF8',
-        opacity: '0.9'
+        rx: '6',
+        fill: idx === 0 ? 'url(#raidBarPrimary)' : 'url(#raidBarSecondary)',
+        stroke: idx === 0 ? 'rgba(103,232,249,0.52)' : 'rgba(56,189,248,0.32)',
+        'stroke-width': '1'
       })
     );
 
+    // Non-overlapping numeric label above each bar (staggered when dense)
     const valLabel = item.minutes >= 60 ? formatMinutes(item.minutes) : `${item.minutes}m`;
+    const staggerOffset = count >= 5 && idx % 2 === 1 ? -11 : 0;
+    const labelY = Math.max(12, y - 7 + staggerOffset);
+
     svg.appendChild(
       svgEl('text', {
         x: cx,
-        y: Math.max(14, y - 6),
-        fill: '#F1F5F9',
-        'font-size': '10.5',
+        y: labelY,
+        fill: '#F8FAFC',
+        'font-size': valFontSize,
         'font-weight': '600',
         'font-family': 'JetBrains Mono, monospace',
         'text-anchor': 'middle',
@@ -573,13 +682,15 @@ export function createWeeklyBarChartSvg(perSubjectWeek) {
       })
     );
 
-    const shortName = item.subject.length > 9 ? `${item.subject.slice(0, 8)}…` : item.subject;
+    const shortName = item.subject.length > maxChars ? `${item.subject.slice(0, maxChars - 1)}…` : item.subject;
+    const xLabelY = count >= 6 && idx % 2 === 1 ? baseY + 32 : baseY + 19;
     svg.appendChild(
       svgEl('text', {
         x: cx,
-        y: baseY + 18,
-        fill: '#B5C3D9',
-        'font-size': '10.5',
+        y: xLabelY,
+        fill: '#DCE6F4',
+        'font-size': count >= 6 ? '9.5' : '10.5',
+        'font-weight': '500',
         'text-anchor': 'middle',
         textContent: shortName
       })
@@ -592,7 +703,8 @@ export function createWeeklyBarChartSvg(perSubjectWeek) {
 // Skill Matrix: 8-axis SVG radar at 3+ subjects; horizontal bar fallback below 3 subjects.
 export function createSkillMatrixVisual(axes) {
   if (!axes || axes.length === 0) {
-    return el('div', { className: 'empty-state' }, [
+    return el('div', { className: 'empty-state empty-state--chart' }, [
+      createEmptyChartGlyph(),
       el('p', { textContent: 'No skill XP recorded yet. Log your first mission to activate the Skill Matrix.' })
     ]);
   }
@@ -634,10 +746,12 @@ export function createSkillMatrixVisual(axes) {
     return list;
   }
 
-  const viewW = 410;
-  const viewH = 330;
+  // Improvement: Balanced 408x264 viewBox (maxR 86) fills card width cleanly at 360px
+  // while keeping generous lateral margins so vertex labels never clip or overlap.
+  const viewW = 408;
+  const viewH = 264;
   const cx = viewW / 2;
-  const cy = viewH / 2;
+  const cy = viewH / 2 + 6;
   const maxR = 86;
   const n = axes.length;
   const maxXp = Math.max(40, ...axes.map((a) => a.xp));
@@ -650,8 +764,17 @@ export function createSkillMatrixVisual(axes) {
     'data-matrix-mode': 'radar'
   });
 
-  // Concentric rings
-  [0.33, 0.66, 1].forEach((ratio) => {
+  svg.appendChild(
+    svgEl('defs', {}, [
+      svgEl('radialGradient', { id: 'raidRadarFill', cx: '50%', cy: '50%', r: '55%' }, [
+        svgEl('stop', { offset: '0%', 'stop-color': '#22D3EE', 'stop-opacity': '0.32' }),
+        svgEl('stop', { offset: '100%', 'stop-color': '#38BDF8', 'stop-opacity': '0.09' })
+      ])
+    ])
+  );
+
+  // Concentric rings (faint dashed inner rings + clean outer ring)
+  [0.33, 0.66, 1].forEach((ratio, idx) => {
     const pts = [];
     for (let i = 0; i < n; i += 1) {
       const angle = (Math.PI * 2 * i) / n - Math.PI / 2;
@@ -661,14 +784,14 @@ export function createSkillMatrixVisual(axes) {
     svg.appendChild(
       svgEl('polygon', {
         points: pts.join(' '),
-        fill: 'none',
-        stroke: 'rgba(148,163,184,0.22)',
+        fill: idx === 2 ? 'rgba(15,23,42,0.44)' : 'none',
+        stroke: idx === 2 ? 'rgba(148,163,184,0.22)' : 'rgba(148,163,184,0.12)',
+        'stroke-dasharray': idx < 2 ? '3 4' : null,
         'stroke-width': '1'
       })
     );
   });
 
-  // Spokes and vertex labels
   const dataPts = [];
   for (let i = 0; i < n; i += 1) {
     const item = axes[i];
@@ -685,7 +808,7 @@ export function createSkillMatrixVisual(axes) {
         y1: cy,
         x2: outerX.toFixed(1),
         y2: outerY.toFixed(1),
-        stroke: dimmed ? 'rgba(244,114,182,0.35)' : 'rgba(34,211,238,0.28)',
+        stroke: dimmed ? 'rgba(244,114,182,0.28)' : 'rgba(148,163,184,0.18)',
         'stroke-width': '1'
       })
     );
@@ -695,32 +818,44 @@ export function createSkillMatrixVisual(axes) {
     const py = cy + sin * (maxR * ratio);
     dataPts.push({ px, py, item, dimmed });
 
-    const labelR = maxR + 24;
+    const labelR = maxR + 18;
     const lx = cx + cos * labelR;
-    const ly = cy + sin * labelR;
-    const anchor = Math.abs(cos) < 0.2 ? 'middle' : cos > 0 ? 'start' : 'end';
-    const shortName = item.subject.length > 10 ? `${item.subject.slice(0, 9)}…` : item.subject;
+    const ly = Math.max(18, Math.min(viewH - 12, cy + sin * labelR));
+    const anchor = Math.abs(cos) < 0.22 ? 'middle' : cos > 0 ? 'start' : 'end';
+    const maxLen = n >= 7 ? 8 : n >= 5 ? 10 : 12;
+    const shortName = item.subject.length > maxLen ? `${item.subject.slice(0, maxLen - 1)}…` : item.subject;
 
-    svg.appendChild(
-      svgEl('text', {
+    const labelEl = svgEl(
+      'text',
+      {
         x: lx.toFixed(1),
         y: (ly + 3).toFixed(1),
-        fill: dimmed ? '#8A9BB5' : '#F1F5F9',
-        'font-size': '10.5',
+        fill: dimmed ? '#9DB0CA' : '#F8FAFC',
+        'font-size': n >= 7 ? '10' : '11',
         'font-weight': dimmed ? '400' : '600',
         'text-anchor': anchor,
-        opacity: dimmed ? '0.68' : '1',
-        textContent: `${shortName} (${item.xp})`
-      })
+        opacity: dimmed ? '0.82' : '1'
+      },
+      [
+        svgEl('tspan', { textContent: shortName }),
+        svgEl('tspan', {
+          textContent: ` ${item.xp}`,
+          fill: dimmed ? '#94A3B8' : '#22D3EE',
+          'font-family': 'JetBrains Mono, monospace',
+          'font-size': '9.8'
+        })
+      ]
     );
+    svg.appendChild(labelEl);
   }
 
   svg.appendChild(
     svgEl('polygon', {
       points: dataPts.map((p) => `${p.px.toFixed(1)},${p.py.toFixed(1)}`).join(' '),
-      fill: 'rgba(34,211,238,0.22)',
+      fill: 'url(#raidRadarFill)',
       stroke: '#22D3EE',
-      'stroke-width': '2'
+      'stroke-width': '2',
+      'stroke-linejoin': 'round'
     })
   );
 
@@ -735,9 +870,20 @@ export function createSkillMatrixVisual(axes) {
       svgEl('circle', {
         cx: pt.px.toFixed(1),
         cy: pt.py.toFixed(1),
+        r: '7',
+        fill: color,
+        opacity: pt.dimmed ? '0.16' : '0.24'
+      })
+    );
+    svg.appendChild(
+      svgEl('circle', {
+        cx: pt.px.toFixed(1),
+        cy: pt.py.toFixed(1),
         r: '4',
         fill: color,
-        opacity: pt.dimmed ? '0.75' : '1'
+        stroke: '#0F172A',
+        'stroke-width': '1.4',
+        opacity: pt.dimmed ? '0.85' : '1'
       })
     );
   }
