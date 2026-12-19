@@ -5,12 +5,15 @@ import {
   applyRaidOutcome,
   bossHP,
   bossRaidQuest,
+  buildReconHeatmapData,
   buildSampleEntries,
   classTitle,
+  computeExamVelocity,
   computeGoalProgress,
   computeWelcomeBackSummary,
   createDefaultRaidState,
   dailyQuests,
+  evaluateArmoryGear,
   evaluateRaidTier,
   isRaidQuestUnlocked,
   minutesThisWeek,
@@ -18,6 +21,7 @@ import {
   radarSubjects,
   rankTitle,
   resolveBossLock,
+  resolvePreflightKeyAction,
   skillStatus,
   smartAlerts,
   streak,
@@ -28,6 +32,7 @@ import {
   validateExamInput,
   validateImportJson,
   validateMissionInput,
+  validateOnboardingInput,
   validateProfileInput,
   validateWeeklyTarget
 } from '../js/validate.js';
@@ -171,6 +176,19 @@ test('Validators, import security, profile guard, and welcome-back threshold', (
   assert.equal(validateWeeklyTarget('5.5').valid, true);
   assert.equal(validateWeeklyTarget('5.55').valid, false);
   assert.equal(validateProfileInput({ nickname: '  ', avatar: '🦉', accent: '#22D3EE' }, []).valid, false);
+  assert.equal(validateOnboardingInput({ nickname: '   ', track: 'PCB', avatar: '🚀' }).valid, false);
+  assert.equal(validateOnboardingInput({ nickname: 'A'.repeat(21), track: 'PCB', avatar: '🚀' }).valid, false);
+  const onboardingValid = validateOnboardingInput({ nickname: '  Aarav  ', track: 'PCB', avatar: '🚀' });
+  assert.equal(onboardingValid.valid, true);
+  assert.deepEqual(onboardingValid.cleaned, { nickname: 'Aarav', track: 'PCB', avatar: '🚀' });
+  const onboardingFallback = validateOnboardingInput({ nickname: 'Ria', track: 'UNKNOWN', avatar: 'INVALID' });
+  assert.equal(onboardingFallback.valid, true);
+  assert.deepEqual(onboardingFallback.cleaned, { nickname: 'Ria', track: 'PCM', avatar: '🦉' });
+  const customAccentProfile = validateProfileInput({ nickname: 'Ace', avatar: '🚀', accent: '#ff5500' }, []);
+  assert.equal(customAccentProfile.valid, true);
+  assert.equal(customAccentProfile.cleaned.accent, '#FF5500');
+  const badAccentProfile = validateProfileInput({ nickname: 'Ace', avatar: '🚀', accent: 'not-a-color' }, []);
+  assert.equal(badAccentProfile.cleaned.accent, '#22D3EE');
   assert.equal(validateExamInput('JEE', addDays(T, -1), T).valid, false);
   assert.equal(canDeleteProfile([{ id: 'only' }]), false);
 
@@ -264,4 +282,81 @@ test('Phase D Boss Raid: unlock gating, 1/day trophy cap, zero study mutation, a
   assert.equal(impMalformed.valid, true);
   assert.equal(impMalformed.data.raid.wins, 0);
   assert.equal(impMalformed.data.raid.trophies.bronze, 0);
+});
+
+test('Tactical Recon Heatmap, Flight Velocity Estimator, and Operator Armory calculations', () => {
+  const T = '2026-12-13';
+  const sampleEntries = buildSampleEntries(T);
+
+  // 1. Heatmap calculation
+  const heatmap = buildReconHeatmapData(sampleEntries, T, 18);
+  assert.equal(heatmap.weeks.length, 18);
+  assert.equal(heatmap.weeks[0].length, 7);
+  assert.equal(heatmap.totalMinutes >= 175, true);
+  assert.equal(heatmap.activeDaysCount >= 3, true);
+  assert.equal(heatmap.maxDailyMinutes >= 40, true);
+  const todayCell = heatmap.weeks[17][6];
+  assert.equal(todayCell.date, T);
+
+  // 2. Flight Velocity / Mach calculation
+  const velHypersonic = computeExamVelocity({
+    entries: [{ id: '1', date: T, minutes: 300, subject: 'Maths' }],
+    exam: { name: 'JEE Main', date: addDays(T, 30) },
+    weeklyTargetHours: 5,
+    todayStr: T
+  });
+  assert.equal(velHypersonic.mach >= 1.2, true);
+  assert.equal(velHypersonic.daysLeft, 30);
+  assert.equal(velHypersonic.examName, 'JEE Main');
+
+  const velStall = computeExamVelocity({
+    entries: [],
+    exam: { name: 'Finals', date: addDays(T, 5) },
+    weeklyTargetHours: 10,
+    todayStr: T
+  });
+  assert.equal(velStall.status.code, 'subsonic');
+  assert.equal(velStall.status.deltaMins > 0, true);
+
+  // 3. Operator Armory Gear unlocking
+  const armoryNew = evaluateArmoryGear({ entries: [], weeklyTargetHours: null }, T);
+  assert.equal(armoryNew.totalCount, 8);
+  assert.equal(armoryNew.unlockedCount >= 0, true);
+
+  const armoryExperienced = evaluateArmoryGear(
+    {
+      entries: sampleEntries,
+      weeklyTargetHours: 5,
+      focusForest: { trees: [{ id: 't1', date: T, minutes: 25 }] },
+      raid: { wins: 2 }
+    },
+    T
+  );
+  assert.equal(armoryExperienced.gearList.find((g) => g.id === 'visor').unlocked, true); // Weekly target set
+  assert.equal(armoryExperienced.gearList.find((g) => g.id === 'chrono').unlocked, true); // 1 Tree grown
+  assert.equal(armoryExperienced.gearList.find((g) => g.id === 'quill').unlocked, true); // 2-day streak
+  assert.equal(armoryExperienced.gearList.find((g) => g.id === 'aegis').unlocked, true); // Raid win
+  assert.equal(armoryExperienced.unlockedCount >= 4, true);
+});
+
+test('resolvePreflightKeyAction maps 1/2/3 and Enter while ignoring inputs, modifiers, and skip focus', () => {
+  assert.deepEqual(resolvePreflightKeyAction({ key: '1', code: 'Digit1' }), { type: 'switch', index: 0 });
+  assert.deepEqual(resolvePreflightKeyAction({ key: '2', code: 'Digit2' }), { type: 'switch', index: 1 });
+  assert.deepEqual(resolvePreflightKeyAction({ key: '3', code: 'Digit3' }), { type: 'switch', index: 2 });
+  assert.deepEqual(resolvePreflightKeyAction({ key: '1', code: 'Numpad1' }), { type: 'switch', index: 0 });
+  assert.deepEqual(resolvePreflightKeyAction({ key: '2', code: 'Numpad2' }), { type: 'switch', index: 1 });
+  assert.deepEqual(resolvePreflightKeyAction({ key: '3', code: 'Numpad3' }), { type: 'switch', index: 2 });
+  assert.deepEqual(resolvePreflightKeyAction({ key: 'Enter', code: 'Enter' }), { type: 'launch' });
+  assert.deepEqual(resolvePreflightKeyAction({ key: 'Enter', code: 'NumpadEnter' }), { type: 'launch' });
+
+  // Ignored cases
+  assert.equal(resolvePreflightKeyAction({ key: 'Enter', code: 'Enter' }, { focusedId: 'preflight-skip-btn' }), null);
+  assert.equal(resolvePreflightKeyAction({ key: '1', code: 'Digit1', repeat: true }), null);
+  assert.equal(resolvePreflightKeyAction({ key: '1', code: 'Digit1', ctrlKey: true }), null);
+  assert.equal(resolvePreflightKeyAction({ key: '2', code: 'Digit2', metaKey: true }), null);
+  assert.equal(resolvePreflightKeyAction({ key: '3', code: 'Digit3', altKey: true }), null);
+  assert.equal(resolvePreflightKeyAction({ key: '1', code: 'Digit1', targetTagName: 'INPUT' }), null);
+  assert.equal(resolvePreflightKeyAction({ key: 'Enter', code: 'Enter', targetTagName: 'TEXTAREA' }), null);
+  assert.equal(resolvePreflightKeyAction({ key: '4', code: 'Digit4' }), null);
+  assert.equal(resolvePreflightKeyAction({ key: ' ', code: 'Space' }), null);
 });

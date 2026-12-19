@@ -930,3 +930,341 @@ export function applyRaidOutcome(currentRaid, outcome, todayStr, isPractice = fa
   };
 }
 
+export function buildReconHeatmapData(entries, todayStr, weeks = 18) {
+  const totalDays = Math.max(7, Math.min(52, weeks)) * 7;
+  const startDate = addDays(todayStr, -(totalDays - 1));
+
+  const dateMap = new Map();
+  for (const e of entries || []) {
+    if (!e?.date) continue;
+    const cur = dateMap.get(e.date) || { minutes: 0, count: 0, subjects: new Set() };
+    cur.minutes += Math.max(0, Number(e.minutes) || 0);
+    cur.count += 1;
+    if (e.subject) cur.subjects.add(e.subject);
+    dateMap.set(e.date, cur);
+  }
+
+  let totalMinutes = 0;
+  let activeDaysCount = 0;
+  let maxDailyMinutes = 0;
+
+  const weeksList = [];
+  let currentStreak = 0;
+  let longestStreak = 0;
+
+  for (let w = 0; w < weeks; w += 1) {
+    const daysInWeek = [];
+    for (let d = 0; d < 7; d += 1) {
+      const dayOffset = w * 7 + d;
+      const date = addDays(startDate, dayOffset);
+      const data = dateMap.get(date);
+      const minutes = data ? data.minutes : 0;
+      const count = data ? data.count : 0;
+      const subjects = data ? Array.from(data.subjects) : [];
+
+      totalMinutes += minutes;
+      if (minutes > 0) {
+        activeDaysCount += 1;
+        currentStreak += 1;
+        if (currentStreak > longestStreak) longestStreak = currentStreak;
+      } else {
+        currentStreak = 0;
+      }
+      if (minutes > maxDailyMinutes) maxDailyMinutes = minutes;
+
+      let level = 0;
+      if (minutes >= 120) level = 4;
+      else if (minutes >= 60) level = 3;
+      else if (minutes >= 30) level = 2;
+      else if (minutes > 0) level = 1;
+
+      daysInWeek.push({
+        date,
+        dayOfWeek: d,
+        minutes,
+        hours: Number((minutes / 60).toFixed(1)),
+        count,
+        level,
+        isToday: date === todayStr,
+        isFuture: date > todayStr,
+        subjects
+      });
+    }
+    weeksList.push(daysInWeek);
+  }
+
+  return {
+    weeks: weeksList,
+    totalDays,
+    totalMinutes,
+    activeDaysCount,
+    maxDailyMinutes,
+    longestStreak,
+    startDate,
+    endDate: todayStr
+  };
+}
+
+export function computeExamVelocity({ entries, exam, weeklyTargetHours, todayStr }) {
+  const weekMins = minutesThisWeek(entries, todayStr);
+  const currentDailyMins = Math.round(weekMins / 7);
+  const targetDailyMins = weeklyTargetHours
+    ? Math.max(10, Math.round((Number(weeklyTargetHours) * 60) / 7))
+    : 43; // ~5 hours/week default
+
+  const daysLeft = exam?.date ? Math.max(0, diffDays(exam.date, todayStr)) : null;
+  const ratio = currentDailyMins / targetDailyMins;
+  const mach = Number(Math.max(0.2, Math.min(3.5, ratio * 1.2)).toFixed(2));
+
+  let status;
+  if (mach >= 1.5) {
+    status = {
+      code: 'hypersonic',
+      label: 'Hypersonic Velocity',
+      badge: `Mach ${mach.toFixed(1)}`,
+      tone: 'emerald',
+      deltaMins: 0,
+      message: 'Exceeding target flight path! Superb syllabus momentum.'
+    };
+  } else if (mach >= 1.0) {
+    status = {
+      code: 'supersonic',
+      label: 'Supersonic Cruise',
+      badge: `Mach ${mach.toFixed(1)}`,
+      tone: 'cyan',
+      deltaMins: 0,
+      message: 'On track with mission syllabus flight path.'
+    };
+  } else if (mach >= 0.7) {
+    status = {
+      code: 'transonic',
+      label: 'Transonic Drag',
+      badge: `Mach ${mach.toFixed(1)}`,
+      tone: 'amber',
+      deltaMins: Math.max(5, targetDailyMins - currentDailyMins),
+      message: 'Mild airspeed deficit. Add flight time to hold cruise altitude.'
+    };
+  } else {
+    status = {
+      code: 'subsonic',
+      label: 'Subsonic Stall',
+      badge: `Mach ${mach.toFixed(1)}`,
+      tone: 'rose',
+      deltaMins: Math.max(15, targetDailyMins - currentDailyMins),
+      message: 'Airspeed warning! Increase daily revisions to avoid syllabus stall.'
+    };
+  }
+
+  status.subtext = status.message;
+  status.badgeClass = `badge-${status.code}`;
+  status.color =
+    status.code === 'hypersonic'
+      ? '#34D399'
+      : status.code === 'supersonic'
+        ? '#22D3EE'
+        : status.code === 'transonic'
+          ? '#FBBF24'
+          : '#F472B6';
+
+  return {
+    mach,
+    ratio: Number(ratio.toFixed(2)),
+    velocityRatio: Number(ratio.toFixed(2)),
+    currentDailyMins,
+    actualMinutesDaily: currentDailyMins,
+    targetDailyMins,
+    targetMinutesDaily: targetDailyMins,
+    daysLeft,
+    examName: exam?.name || null,
+    isExamConfigured: Boolean(exam?.date),
+    status
+  };
+}
+
+export function evaluateArmoryGear(profileData, todayStr) {
+  const entries = profileData?.entries || [];
+  const overallXp = entries.reduce((sum, e) => sum + (Number(e.minutes) || 0), 0);
+  const rank = xpToLevel(overallXp);
+  const curStreak = streak(entries, todayStr);
+  const missionCount = entries.length;
+  const treesCount = (profileData?.focusForest?.trees || []).length;
+  const hasTarget = Number(profileData?.weeklyTargetHours) > 0;
+  const raidWins = Number(profileData?.raid?.wins) || 0;
+  const quests = dailyQuests(entries, profileData?.bossSubject, todayStr);
+  const questsDone = quests.slice(0, 3).filter((q) => q.done).length;
+
+  const catalog = [
+    {
+      id: 'visor',
+      name: 'HUD Target Visor',
+      slot: 'Helmet Optics',
+      rarity: 'Standard',
+      rarityColor: '#22D3EE',
+      iconGlyph: '🎯',
+      lore: 'Polarized heads-up display projecting exam targets directly onto pilot vision.',
+      bonusText: '+5% Target Acuity',
+      requirementText: 'Set a weekly target in HUD or settings',
+      progressPercent: hasTarget ? 100 : 0,
+      unlocked: hasTarget,
+      progressText: hasTarget ? '1/1 Target Set' : '0/1 Set weekly target'
+    },
+    {
+      id: 'chrono',
+      name: 'Titanium Chronometer',
+      slot: 'Wrist Avionics',
+      rarity: 'Rare',
+      rarityColor: '#34D399',
+      iconGlyph: '⏱️',
+      lore: 'Precision aerospace chronometer that syncs deep-focus neural flow states.',
+      bonusText: '+10% Flow Endurance',
+      requirementText: 'Grow at least 1 Pomodoro focus tree',
+      progressPercent: Math.min(100, Math.round((treesCount / 1) * 100)),
+      unlocked: treesCount >= 1,
+      progressText: `${Math.min(1, treesCount)}/1 Pomodoro tree grown`
+    },
+    {
+      id: 'quill',
+      name: 'Afterburner Quill',
+      slot: 'Tactical Stylus',
+      rarity: 'Spec-Ops',
+      rarityColor: '#FBBF24',
+      iconGlyph: '🚀',
+      lore: 'Friction-forged stylus engineered for rapid-fire numerical problem solving.',
+      bonusText: '+8% Numerical Velocity',
+      requirementText: 'Maintain a 2-day study streak',
+      progressPercent: Math.min(100, Math.round((curStreak / 2) * 100)),
+      unlocked: curStreak >= 2,
+      progressText: `${Math.min(2, curStreak)}/2 Day streak`
+    },
+    {
+      id: 'suit',
+      name: 'Mach-4 Flight Armor',
+      slot: 'Flight Suit',
+      rarity: 'Rare',
+      rarityColor: '#60A5FA',
+      iconGlyph: '🛡️',
+      lore: 'Pressurized composite flight suit protecting pilots against syllabus fatigue.',
+      bonusText: '+12% Fatigue Resistance',
+      requirementText: 'Reach Operator Level 2 (Cadet)',
+      progressPercent: Math.min(100, Math.round((rank.level / 2) * 100)),
+      unlocked: rank.level >= 2,
+      progressText: `Level ${rank.level}/2 Cadet required`
+    },
+    {
+      id: 'cowl',
+      name: 'Night-Vision Recon Cowl',
+      slot: 'Stealth Optics',
+      rarity: 'Spec-Ops',
+      rarityColor: '#F472B6',
+      iconGlyph: '🦉',
+      lore: 'Low-light spectral lenses for nocturnal syllabus reconnaissance missions.',
+      bonusText: '+15% Night Recon Accuracy',
+      requirementText: 'Log at least 3 study missions',
+      progressPercent: Math.min(100, Math.round((missionCount / 3) * 100)),
+      unlocked: missionCount >= 3,
+      progressText: `${Math.min(3, missionCount)}/3 Missions logged`
+    },
+    {
+      id: 'aegis',
+      name: 'Raid Arena Aegis',
+      slot: 'Combat Shield',
+      rarity: 'Legendary',
+      rarityColor: '#FB7185',
+      iconGlyph: '⚔️',
+      lore: 'Forged from weekly boss alloy. Emits a resonant arena victory pulse.',
+      bonusText: '+20% Boss Raid Armor',
+      requirementText: 'Claim 1 Boss Raid victory',
+      progressPercent: Math.min(100, Math.round((raidWins / 1) * 100)),
+      unlocked: raidWins >= 1,
+      progressText: `${Math.min(1, raidWins)}/1 Boss raid victories`
+    },
+    {
+      id: 'reactor',
+      name: 'Overdrive Core Reactor',
+      slot: 'Power Cell',
+      rarity: 'Legendary',
+      rarityColor: '#C084FC',
+      iconGlyph: '⚡',
+      lore: 'Experimental antimatter reactor that charges all 3 daily study quests.',
+      bonusText: '+25% Quest Momentum',
+      requirementText: 'Complete all 3 daily study quests in a day',
+      progressPercent: Math.min(100, Math.round((questsDone / 3) * 100)),
+      unlocked: questsDone >= 3,
+      progressText: `${questsDone}/3 Daily quests completed today`
+    },
+    {
+      id: 'wings',
+      name: 'Ace Squadron Wings',
+      slot: 'Flight Insignia',
+      rarity: 'Elite Gold',
+      rarityColor: '#F59E0B',
+      iconGlyph: '⭐',
+      lore: 'Highest pilot commission awarded to elite syllabus strike commanders.',
+      bonusText: '+30% Ace Mach Flight',
+      requirementText: 'Earn 300 total study XP',
+      progressPercent: Math.min(100, Math.round((overallXp / 300) * 100)),
+      unlocked: overallXp >= 300,
+      progressText: `${Math.min(300, overallXp)}/300 Total XP`
+    }
+  ];
+
+  const equippedId = profileData?.equippedGear && catalog.some((g) => g.id === profileData.equippedGear && g.unlocked)
+    ? profileData.equippedGear
+    : catalog.find((g) => g.unlocked)?.id || 'visor';
+
+  catalog.forEach((g) => {
+    g.isEquipped = g.id === equippedId;
+  });
+
+  const equippedItem = catalog.find((g) => g.id === equippedId) || catalog[0];
+
+  return {
+    gearList: catalog,
+    equippedId,
+    equippedGear: equippedItem,
+    equippedItem,
+    unlockedCount: catalog.filter((g) => g.unlocked).length,
+    totalCount: catalog.length
+  };
+}
+
+/**
+ * Resolve keyboard shortcuts on the Stage 0 pre-flight cockpit deck.
+ * Supports 1/2/3 (top-row or numpad) for the 3 switches and Enter for launch.
+ * Returns null if ignored (modifier keys, repeats, text inputs, or skip-button focus).
+ */
+export function resolvePreflightKeyAction(eventLike, { focusedId = '' } = {}) {
+  if (!eventLike || eventLike.repeat || eventLike.ctrlKey || eventLike.metaKey || eventLike.altKey) {
+    return null;
+  }
+
+  const targetTag = String(eventLike.targetTagName || '').toUpperCase();
+  if (
+    targetTag === 'INPUT' ||
+    targetTag === 'TEXTAREA' ||
+    targetTag === 'SELECT' ||
+    targetTag === 'OPTION' ||
+    eventLike.isContentEditable
+  ) {
+    return null;
+  }
+
+  const key = String(eventLike.key || '');
+  const code = String(eventLike.code || '');
+
+  if (key === '1' || code === 'Digit1' || code === 'Numpad1') {
+    return { type: 'switch', index: 0 };
+  }
+  if (key === '2' || code === 'Digit2' || code === 'Numpad2') {
+    return { type: 'switch', index: 1 };
+  }
+  if (key === '3' || code === 'Digit3' || code === 'Numpad3') {
+    return { type: 'switch', index: 2 };
+  }
+  if (key === 'Enter' || code === 'Enter' || code === 'NumpadEnter') {
+    if (focusedId === 'preflight-skip-btn') return null;
+    return { type: 'launch' };
+  }
+
+  return null;
+}

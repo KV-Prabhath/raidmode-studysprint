@@ -2,6 +2,7 @@
 
 import { diffDays, isFutureDate, isValidDateString } from './dates.js';
 import { normalizeSubjectWhitespace, sanitizeRaidState } from './calc.js';
+import { sanitizeFocusForest } from './focus.js';
 
 export const MAX_PROFILES = 5;
 export const MAX_ENTRIES_PER_PROFILE = 2000;
@@ -10,6 +11,14 @@ export const MAX_IMPORT_BYTES = 1048576; // 1 MB
 export const ALLOWED_TRACKS = new Set(['PCM', 'PCB', 'Commerce', 'Custom']);
 export const ALLOWED_AVATARS = ['🦉', '⚡', '🛰️', '🧠', '🎯', '🚀', '🛡️', '📘'];
 export const ALLOWED_ACCENTS = ['#22D3EE', '#34D399', '#FBBF24', '#F472B6', '#60A5FA'];
+
+export function isValidHexAccent(value) {
+  return typeof value === 'string' && /^#[0-9A-Fa-f]{6}$/.test(value.trim());
+}
+
+export function normalizeHexAccent(value, fallback = ALLOWED_ACCENTS[0]) {
+  return isValidHexAccent(value) ? value.trim().toUpperCase() : fallback;
+}
 
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const ALLOWED_TOP_IMPORT_KEYS = new Set(['schemaVersion', 'exportedAt', 'profile', 'data']);
@@ -25,10 +34,12 @@ const ALLOWED_DATA_IMPORT_KEYS = new Set([
   'exam',
   'dailyFocusGoalMins',
   'sprintTimer',
+  'focusForest',
   'entries',
   'unlockedAchievements',
   'raid',
-  'lastSeenAt'
+  'lastSeenAt',
+  'equippedGear'
 ]);
 const ALLOWED_ENTRY_IMPORT_KEYS = new Set([
   'id',
@@ -149,12 +160,32 @@ export function validateProfileInput(input, existingProfiles = [], editingId = n
   }
 
   const avatar = ALLOWED_AVATARS.includes(input?.avatar) ? input.avatar : ALLOWED_AVATARS[0];
-  const accent = ALLOWED_ACCENTS.includes(input?.accent) ? input.accent : ALLOWED_ACCENTS[0];
+  const accent = normalizeHexAccent(input?.accent, ALLOWED_ACCENTS[0]);
 
   return {
     valid: Object.keys(errors).length === 0,
     errors,
     cleaned: { nickname, avatar, accent }
+  };
+}
+
+export function validateOnboardingInput(input) {
+  const errors = {};
+  const nickname = normalizeSubjectWhitespace(input?.nickname);
+  if (!nickname) {
+    errors.nickname = 'Please enter your name (1 to 20 characters).';
+  } else if (nickname.length > 20) {
+    errors.nickname = 'Name must be 20 characters or fewer.';
+  }
+
+  const rawTrack = String(input?.track || 'PCM');
+  const track = ALLOWED_TRACKS.has(rawTrack) ? rawTrack : 'PCM';
+  const avatar = ALLOWED_AVATARS.includes(input?.avatar) ? input.avatar : ALLOWED_AVATARS[0];
+
+  return {
+    valid: Object.keys(errors).length === 0,
+    errors,
+    cleaned: { nickname, track, avatar }
   };
 }
 
@@ -382,7 +413,9 @@ export function validateImportJson(rawText, fileSizeBytes, todayStr) {
       unlockedAchievements: Array.isArray(data.unlockedAchievements)
         ? data.unlockedAchievements.filter((a) => typeof a === 'string').slice(0, 20)
         : [],
-      raid: sanitizeRaidState(data.raid)
+      raid: sanitizeRaidState(data.raid),
+      focusForest: sanitizeFocusForest(data.focusForest),
+      equippedGear: typeof data.equippedGear === 'string' && data.equippedGear ? data.equippedGear.slice(0, 32) : null
     }
   };
 }

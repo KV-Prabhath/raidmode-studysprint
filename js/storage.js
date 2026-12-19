@@ -1,12 +1,14 @@
 // Browser-only localStorage persistence with memory fallback, schema migration, and raw recovery.
 
-import { ALLOWED_ACCENTS, ALLOWED_AVATARS, ALLOWED_TRACKS, MAX_PROFILES } from './validate.js';
+import { ALLOWED_ACCENTS, ALLOWED_AVATARS, ALLOWED_TRACKS, MAX_PROFILES, normalizeHexAccent } from './validate.js';
 import { getTodayLocal } from './dates.js';
 import { createDefaultRaidState, sanitizeRaidState } from './calc.js';
+import { createDefaultFocusForest, sanitizeFocusForest } from './focus.js';
 
 export const PROFILES_KEY = 'raidmode:v1:profiles';
 export const DATA_KEY_PREFIX = 'raidmode:v1:data:';
 export const SESSION_WELCOME_KEY = 'raidmode:v1:welcomeShown';
+export const ONBOARDED_KEY = 'raidmode:v1:onboarded';
 export const SCHEMA_VERSION = 1;
 
 const memoryStore = new Map();
@@ -109,11 +111,14 @@ export function markWelcomeShownInSession() {
 export function createDefaultSprintTimer() {
   return {
     status: 'idle', // 'idle' | 'running' | 'paused' | 'completed'
+    mode: 'focus', // 'focus' | 'break'
     durationMins: 25,
     endAt: null,
     remainingMs: 25 * 60 * 1000,
     completedTodayMins: 0,
-    completedTodayDate: getTodayLocal()
+    completedTodayDate: getTodayLocal(),
+    subject: '',
+    topic: ''
   };
 }
 
@@ -129,9 +134,11 @@ export function createEmptyProfileData() {
     exam: null,
     dailyFocusGoalMins: null,
     sprintTimer: createDefaultSprintTimer(),
+    focusForest: createDefaultFocusForest(),
     entries: [],
     unlockedAchievements: [],
     raid: createDefaultRaidState(),
+    equippedGear: 'visor',
     lastSeenAt: Date.now()
   };
 }
@@ -146,7 +153,7 @@ export function migrateProfilesRegistry(rawObj) {
           id: p.id,
           nickname: p.nickname.trim().slice(0, 20) || 'Operator',
           avatar: ALLOWED_AVATARS.includes(p.avatar) ? p.avatar : ALLOWED_AVATARS[0],
-          accent: ALLOWED_ACCENTS.includes(p.accent) ? p.accent : ALLOWED_ACCENTS[0],
+          accent: normalizeHexAccent(p.accent, ALLOWED_ACCENTS[0]),
           createdAt: Number(p.createdAt) || Date.now()
         }))
     : [];
@@ -172,6 +179,7 @@ export function migrateProfileData(rawObj) {
         status: ['idle', 'running', 'paused', 'completed'].includes(rawObj.sprintTimer.status)
           ? rawObj.sprintTimer.status
           : 'idle',
+        mode: rawObj.sprintTimer.mode === 'break' ? 'break' : 'focus',
         durationMins: Number(rawObj.sprintTimer.durationMins) > 0 ? Number(rawObj.sprintTimer.durationMins) : 25,
         endAt: rawObj.sprintTimer.endAt ? Number(rawObj.sprintTimer.endAt) : null,
         remainingMs: Number.isFinite(Number(rawObj.sprintTimer.remainingMs))
@@ -180,7 +188,9 @@ export function migrateProfileData(rawObj) {
         completedTodayMins: Number(rawObj.sprintTimer.completedTodayMins) || 0,
         completedTodayDate: typeof rawObj.sprintTimer.completedTodayDate === 'string'
           ? rawObj.sprintTimer.completedTodayDate
-          : getTodayLocal()
+          : getTodayLocal(),
+        subject: typeof rawObj.sprintTimer.subject === 'string' ? rawObj.sprintTimer.subject.slice(0, 30) : '',
+        topic: typeof rawObj.sprintTimer.topic === 'string' ? rawObj.sprintTimer.topic.slice(0, 60) : ''
       }
     : base.sprintTimer;
 
@@ -204,9 +214,11 @@ export function migrateProfileData(rawObj) {
         ? rawObj.dailyFocusGoalMins
         : null,
     sprintTimer: timer,
+    focusForest: sanitizeFocusForest(rawObj.focusForest),
     entries: Array.isArray(rawObj.entries) ? rawObj.entries : [],
     unlockedAchievements: Array.isArray(rawObj.unlockedAchievements) ? rawObj.unlockedAchievements : [],
     raid: sanitizeRaidState(rawObj.raid),
+    equippedGear: typeof rawObj.equippedGear === 'string' && rawObj.equippedGear ? rawObj.equippedGear.slice(0, 32) : 'visor',
     lastSeenAt: Number(rawObj.lastSeenAt) || Date.now()
   };
 }
@@ -310,4 +322,13 @@ export function resetCorruptedKey(key) {
     safeWriteRaw(key, JSON.stringify(createEmptyProfileData()));
   }
   runtimeFlags.corrupted = null;
+}
+
+export function hasCompletedOnboarding() {
+  const read = safeReadRaw(ONBOARDED_KEY);
+  return read.value === '1';
+}
+
+export function markOnboardingCompleted() {
+  safeWriteRaw(ONBOARDED_KEY, '1');
 }

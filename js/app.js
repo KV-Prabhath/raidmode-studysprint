@@ -23,6 +23,7 @@ import {
   radarSubjects,
   rankTitle,
   resolveBossLock,
+  resolvePreflightKeyAction,
   sanitizeRaidState,
   skillStatus,
   smartAlerts,
@@ -30,7 +31,10 @@ import {
   streak,
   subjectAccent,
   weakestSubject,
-  xpToLevel
+  xpToLevel,
+  buildReconHeatmapData,
+  computeExamVelocity,
+  evaluateArmoryGear
 } from './calc.js';
 import {
   ALLOWED_ACCENTS,
@@ -38,11 +42,13 @@ import {
   MAX_ENTRIES_PER_PROFILE,
   MAX_IMPORT_BYTES,
   MAX_PROFILES,
+  normalizeHexAccent,
   validateDateFilterRange,
   validateExamInput,
   validateFocusGoal,
   validateImportJson,
   validateMissionInput,
+  validateOnboardingInput,
   validateProfileInput,
   validateWeeklyTarget
 } from './validate.js';
@@ -53,9 +59,11 @@ import {
   deleteProfileStorage,
   generateId,
   getStorageFlags,
+  hasCompletedOnboarding,
   hasWelcomeShownInSession,
   loadProfileData,
   loadProfilesRegistry,
+  markOnboardingCompleted,
   markWelcomeShownInSession,
   resetCorruptedKey,
   saveProfileData,
@@ -67,7 +75,11 @@ import {
   closeModal,
   confirmModal,
   createCyberOwlSvg,
+  createFlightVelocityGaugeSvg,
+  createGearIconSvg,
+  createReconHeatmapElement,
   createSkillMatrixVisual,
+  createTargetProgressRingSvg,
   createWeeklyBarChartSvg,
   dismissWelcomePopup,
   el,
@@ -80,32 +92,61 @@ import {
 } from './ui.js';
 import { openBossRaidOverlay } from './raid.js';
 import {
+  getActiveAmbientFocus,
+  isAudioRunning,
   isSoundEnabled,
   playAchievement,
   playBossDefeated,
+  playCockpitChargeLocked,
+  playCockpitChargeStart,
+  playCockpitLaunchIgnition,
+  playCockpitSwitch,
   playDelete,
   playError,
+  playIntroHudReady,
+  playIntroJetFlyBy,
+  playIntroLogoReveal,
   playMissionLogged,
   playTargetSaved,
   playTimerComplete,
   playTimerStart,
+  playToggle,
+  playTreeGrown,
   playUiTap,
+  startAmbientFocus,
+  stopAmbientFocus,
+  stopIntroAudio,
   subscribeSoundChange,
   toggleSoundEnabled,
   unlockAudio
 } from './sfx.js';
+import {
+  BREAK_PRESETS,
+  FOCUS_PRESETS,
+  MAX_FOREST_TREES,
+  computeRingDashOffset,
+  computeRingTipCoords,
+  createDefaultFocusForest,
+  createFocusTreeSvg,
+  createMiniTreeBadgeSvg,
+  sanitizeFocusForest,
+  treeSpeciesForDuration,
+  treeStageForProgress
+} from './focus.js';
 import { runSelfTestSuite } from './selftest.js';
 
-const TABS = ['hud', 'skills', 'log', 'missions', 'settings'];
+const TABS = ['hud', 'skills', 'log', 'missions', 'focus', 'settings'];
 const TAB_TITLES = {
   hud: { title: 'COMMAND HUD', sub: 'Raid your syllabus.' },
   skills: { title: 'SKILL MATRIX', sub: 'Mastery levels, rank, and achievements.' },
-  log: { title: 'LOG A MISSION', sub: 'Record study sprints and run focus timers.' },
+  log: { title: 'LOG A MISSION', sub: 'Record study sprints and update mastery.' },
   missions: { title: 'MISSION LOG', sub: 'Search, filter, edit, and review all sessions.' },
+  focus: { title: 'FOCUS GROVE', sub: 'Grow a Pomodoro study tree and lock in with Focus Mode.' },
   settings: { title: 'SYSTEM SETTINGS', sub: 'Local profiles, targets, backups, and exam countdown.' }
 };
 
 const CONF_LABELS = ['Shaky', 'Rough', 'Okay', 'Solid', 'Mastered'];
+const SKIP_PREFLIGHT_KEY = 'raidmode:v1:skipPreflight';
 
 const appState = {
   todayStr: getTodayLocal(),
@@ -131,18 +172,61 @@ const appState = {
   },
   isSubmittingMission: false,
   timerIntervalId: null,
-  lastRenderedTab: null
+  lastRenderedTab: null,
+  focusZenOpen: false,
+  focusAmbientKind: 'off',
+  focusGiveUpConfirm: false,
+  focusWitheredFlash: false
 };
 
 function getActiveProfile() {
   return appState.registry.profiles.find((p) => p.id === appState.registry.activeProfileId) || appState.registry.profiles[0];
 }
 
+const ACCENT_PRESETS = [
+  { hex: '#22D3EE', name: 'Cyan' },
+  { hex: '#34D399', name: 'Emerald' },
+  { hex: '#FBBF24', name: 'Amber' },
+  { hex: '#F472B6', name: 'Magenta' },
+  { hex: '#60A5FA', name: 'Sky Blue' },
+  { hex: '#A78BFA', name: 'Violet' },
+  { hex: '#FB7185', name: 'Coral Red' },
+  { hex: '#A3E635', name: 'Lime' }
+];
+
+function applyAccentColor(rawHex) {
+  const hex = normalizeHexAccent(rawHex, ALLOWED_ACCENTS[0]);
+  const r = Number.parseInt(hex.slice(1, 3), 16);
+  const g = Number.parseInt(hex.slice(3, 5), 16);
+  const b = Number.parseInt(hex.slice(5, 7), 16);
+  const rootStyle = document.documentElement.style;
+  rootStyle.setProperty('--accent', hex);
+  rootStyle.setProperty('--accent-soft', `rgba(${r}, ${g}, ${b}, 0.14)`);
+  rootStyle.setProperty('--border-glow', `rgba(${r}, ${g}, ${b}, 0.42)`);
+  rootStyle.setProperty('--border-glass-cyan', `rgba(${r}, ${g}, ${b}, 0.22)`);
+  return hex;
+}
+
 function applyProfileAccent() {
   const profile = getActiveProfile();
   if (profile?.accent) {
-    document.documentElement.style.setProperty('--accent', profile.accent);
+    applyAccentColor(profile.accent);
   }
+}
+
+function saveActiveProfileAccent(hex, { announce = true } = {}) {
+  const cleanedHex = applyAccentColor(hex);
+  const active = getActiveProfile();
+  if (!active) return cleanedHex;
+  appState.registry.profiles = appState.registry.profiles.map((p) =>
+    p.id === active.id ? { ...p, accent: cleanedHex } : p
+  );
+  saveProfilesRegistry(appState.registry);
+  if (announce) {
+    playToggle(true);
+    showToast(`HUD accent updated to ${cleanedHex}.`, 'success');
+  }
+  return cleanedHex;
 }
 
 function getAvailableSubjects() {
@@ -249,6 +333,46 @@ function renderChrome() {
   document.getElementById('header-profile-avatar').textContent = profile.avatar;
   document.getElementById('header-profile-name').textContent = profile.nickname;
   document.getElementById('header-profile-rank').textContent = `Lv.${overall.level} ${rank}`;
+
+  const armoryBtn = document.getElementById('header-armory-btn');
+  if (armoryBtn) {
+    const armory = evaluateArmoryGear(appState.profileData, appState.todayStr);
+    const item = armory?.equippedItem || armory?.equippedGear || armory?.gearList?.[0];
+    const armoryName = document.getElementById('header-armory-name');
+    const armoryIcon = document.getElementById('header-armory-icon');
+    const shortLabels = {
+      visor: 'Visor',
+      chrono: 'Chrono',
+      quill: 'Quill',
+      suit: 'Armor',
+      cowl: 'Cowl',
+      aegis: 'Aegis',
+      reactor: 'Reactor',
+      wings: 'Wings'
+    };
+    if (armoryName && item) armoryName.textContent = shortLabels[item.id] || 'Armory';
+    if (item) {
+      armoryBtn.title = `Equipped: ${item.name} — Manage Flight Gear`;
+      armoryBtn.setAttribute('aria-label', `Operator Armory (${item.name})`);
+    }
+    if (armoryIcon && item) {
+      clear(armoryIcon);
+      const color =
+        item.rarityColor ||
+        (item.rarity === 'Legendary' || item.rarity === 'Elite Gold'
+          ? '#FBBF24'
+          : item.rarity === 'Spec-Ops' || item.rarity === 'Epic'
+            ? '#F472B6'
+            : item.rarity === 'Rare'
+              ? '#34D399'
+              : '#22D3EE');
+      armoryIcon.appendChild(createGearIconSvg(item.id, color, 16));
+    }
+    armoryBtn.onclick = () => {
+      playUiTap();
+      openArmoryModal();
+    };
+  }
 
   const weekMins = minutesThisWeek(entries, appState.todayStr);
   const goal = computeGoalProgress(weekMins, appState.profileData.weeklyTargetHours);
@@ -378,7 +502,7 @@ function renderSystemBanners() {
     );
   }
 
-  if (!appState.profileData.trackBannerDismissed) {
+  if (!appState.profileData.trackBannerDismissed && hasCompletedOnboarding()) {
     const trackSelect = el(
       'select',
       { className: 'select', 'aria-label': 'Select study track', style: 'width: auto; min-width: 150px;' },
@@ -653,7 +777,7 @@ function renderHudView() {
   // Left Column: Weekly Target + Weekly Bar Chart + Daily Quests
   const leftCol = el('div', { className: 'stack' });
 
-  // Weekly Target Panel (animated progress bar glow)
+  // Weekly Target Panel (animated circular progress ring + progress bar glow)
   const targetFillClass = goal.reached
     ? 'progress-fill progress-fill--green progress-fill--target'
     : 'progress-fill progress-fill--target';
@@ -666,20 +790,98 @@ function renderHudView() {
           textContent: goal.hasTarget ? `${goal.targetHours}h (${goal.targetMinutes}m)` : 'Not set'
         })
       ]),
-      el('div', { className: 'progress-track progress-track--target', role: 'progressbar', 'aria-valuenow': goal.barPercent, 'aria-valuemin': 0, 'aria-valuemax': 100 }, [
-        el('div', { className: targetFillClass, style: `width: ${goal.barPercent}%` })
-      ]),
-      el('div', { className: 'progress-meta' }, [
-        el('span', {
-          textContent: goal.hasTarget
-            ? `${formatMinutes(weekMins)} / ${formatMinutes(goal.targetMinutes)}`
-            : `${formatMinutes(weekMins)} logged this week`
+      el('div', { className: 'target-ring-layout' }, [
+        createTargetProgressRingSvg({
+          barPercent: goal.barPercent,
+          percent: goal.percent,
+          reached: goal.reached,
+          hasTarget: goal.hasTarget
         }),
+        el('div', { className: 'target-ring-bars' }, [
+          el(
+            'div',
+            {
+              className: 'progress-track progress-track--target',
+              role: 'progressbar',
+              'aria-valuenow': goal.barPercent,
+              'aria-valuemin': 0,
+              'aria-valuemax': 100
+            },
+            [el('div', { className: targetFillClass, style: `width: ${goal.barPercent}%` })]
+          ),
+          el('div', { className: 'progress-meta' }, [
+            el('span', {
+              textContent: goal.hasTarget
+                ? `${formatMinutes(weekMins)} / ${formatMinutes(goal.targetMinutes)}`
+                : `${formatMinutes(weekMins)} logged this week`
+            }),
+            el('span', {
+              textContent: goal.hasTarget
+                ? `${goal.percent}%${goal.reached ? ' · Reached' : ''}`
+                : 'No target set'
+            })
+          ])
+        ])
+      ])
+    ])
+  );
+
+  // Flight Path & Exam Velocity Estimator
+  const velocity = computeExamVelocity({
+    entries,
+    exam: appState.profileData.exam,
+    weeklyTargetHours: appState.profileData.weeklyTargetHours,
+    todayStr: appState.todayStr
+  });
+
+  const velColorClass =
+    velocity.status.code === 'hypersonic'
+      ? 'hud-panel--green'
+      : velocity.status.code === 'supersonic'
+        ? 'hud-panel--primary'
+        : velocity.status.code === 'transonic'
+          ? 'hud-panel--amber'
+          : 'hud-panel--magenta';
+
+  leftCol.appendChild(
+    el('section', { className: `hud-panel ${velColorClass}` }, [
+      el('div', { className: 'panel-header' }, [
+        el('h2', { className: 'panel-title', textContent: 'FLIGHT PATH & EXAM VELOCITY' }),
         el('span', {
-          textContent: goal.hasTarget
-            ? `${goal.percent}%${goal.reached ? ' · Reached' : ''}`
-            : 'No target set'
+          className: 'panel-sub',
+          textContent: velocity.isExamConfigured
+            ? `${velocity.examName} (${velocity.daysLeft}d left)`
+            : 'Target Trajectory'
         })
+      ]),
+      el('div', { className: 'velocity-panel-body' }, [
+        createFlightVelocityGaugeSvg(velocity),
+        el('div', { className: 'velocity-telemetry' }, [
+          el('div', { className: 'velocity-status-row' }, [
+            el('span', { className: `velocity-badge ${velocity.status.badgeClass}`, textContent: velocity.status.label }),
+            el('p', { className: 'velocity-subtext', textContent: velocity.status.subtext })
+          ]),
+          el('div', { className: 'velocity-stats-grid' }, [
+            el('div', { className: 'velocity-stat-box' }, [
+              el('span', { className: 'v-label', textContent: 'Target Sortie Pace' }),
+              el('span', { className: 'v-val', textContent: `${velocity.targetMinutesDaily} min/day` })
+            ]),
+            el('div', { className: 'velocity-stat-box' }, [
+              el('span', { className: 'v-label', textContent: 'Actual 7d Velocity' }),
+              el('span', { className: 'v-val', textContent: `${velocity.actualMinutesDaily} min/day` })
+            ]),
+            el('div', { className: 'velocity-stat-box' }, [
+              el('span', { className: 'v-label', textContent: 'Trajectory Delta' }),
+              el('span', {
+                className: `v-val ${velocity.status.deltaMins <= 0 ? 'text-green' : 'text-magenta'}`,
+                textContent:
+                  velocity.status.deltaMins <= 0
+                    ? `On Track (${Math.abs(velocity.status.deltaMins)}m/d ahead)`
+                    : `+${velocity.status.deltaMins} min/day needed`
+              })
+            ])
+          ])
+        ])
       ])
     ])
   );
@@ -883,6 +1085,62 @@ function renderHudView() {
     ])
   );
 
+  // Operator Armory & Flight Loadout
+  const armory = evaluateArmoryGear(appState.profileData, appState.todayStr);
+  const equipped = armory.equippedItem || armory.equippedGear || armory.gearList[0];
+  const eqRarityColor =
+    equipped.rarityColor ||
+    (equipped.rarity === 'Legendary' || equipped.rarity === 'Elite Gold'
+      ? '#FBBF24'
+      : equipped.rarity === 'Spec-Ops' || equipped.rarity === 'Epic'
+        ? '#F472B6'
+        : equipped.rarity === 'Rare'
+          ? '#34D399'
+          : '#22D3EE');
+  const eqRaritySlug = equipped.rarity.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+
+  rightCol.appendChild(
+    el('section', { className: 'hud-panel' }, [
+      el('div', { className: 'panel-header' }, [
+        el('h2', { className: 'panel-title', textContent: 'OPERATOR ARMORY & LOADOUT' }),
+        el('span', {
+          className: 'panel-sub',
+          textContent: `${armory.unlockedCount}/${armory.totalCount} discovered`
+        })
+      ]),
+      el('div', { className: 'hud-armory-card' }, [
+        el('div', { className: 'hud-armory-badge-wrap', style: `border-color: ${eqRarityColor}` }, [
+          createGearIconSvg(equipped.id, eqRarityColor, 36)
+        ]),
+        el('div', { className: 'hud-armory-info' }, [
+          el('div', { className: 'hud-armory-title-row' }, [
+            el('h3', { className: 'hud-armory-name', textContent: equipped.name }),
+            el('span', { className: `armory-rarity-badge rarity-${eqRaritySlug}`, textContent: equipped.rarity })
+          ]),
+          el('p', { className: 'hud-armory-lore', textContent: equipped.lore }),
+          el('div', { className: 'hud-armory-buff' }, [
+            el('span', { className: 'buff-icon', 'aria-hidden': 'true', textContent: '⚡' }),
+            el('span', { className: 'buff-text', textContent: equipped.bonusText })
+          ])
+        ])
+      ]),
+      el('div', { className: 'hud-armory-actions' }, [
+        el(
+          'button',
+          {
+            type: 'button',
+            className: 'btn btn-secondary btn-sm',
+            onClick: () => {
+              playUiTap();
+              openArmoryModal();
+            }
+          },
+          'Manage Flight Gear'
+        )
+      ])
+    ])
+  );
+
   hudGrid.appendChild(leftCol);
   hudGrid.appendChild(rightCol);
   stack.appendChild(hudGrid);
@@ -1008,6 +1266,21 @@ function renderSkillsView() {
   }
 
   stack.append(...skillNodes);
+
+  // Tactical Recon Heatmap (18-Week Sortie Density Grid)
+  const heatmapData = buildReconHeatmapData(entries, appState.todayStr, 18);
+  stack.appendChild(
+    el('section', { className: 'hud-panel' }, [
+      el('div', { className: 'panel-header' }, [
+        el('h2', { className: 'panel-title', textContent: 'TACTICAL RECON HEATMAP' }),
+        el('span', {
+          className: 'panel-sub',
+          textContent: '18-week sortie density grid'
+        })
+      ]),
+      createReconHeatmapElement(heatmapData)
+    ])
+  );
 
   // Achievements
   const achGrid = el('div', { className: 'achievements-grid' });
@@ -1403,35 +1676,187 @@ function completeFocusSprintIfDue(nowMs = Date.now()) {
   if (!timer || timer.status !== 'running' || !timer.endAt) return false;
   if (nowMs < Number(timer.endAt)) return false;
 
-  if (timer.completedTodayDate !== appState.todayStr) {
-    timer.completedTodayDate = appState.todayStr;
-    timer.completedTodayMins = 0;
+  const isBreak = timer.mode === 'break';
+  const durationMins = Number(timer.durationMins) || 25;
+
+  if (!isBreak) {
+    if (timer.completedTodayDate !== appState.todayStr) {
+      timer.completedTodayDate = appState.todayStr;
+      timer.completedTodayMins = 0;
+    }
+    timer.completedTodayMins += durationMins;
+
+    if (!appState.profileData.focusForest || !Array.isArray(appState.profileData.focusForest.trees)) {
+      appState.profileData.focusForest = createDefaultFocusForest();
+    }
+    const species = treeSpeciesForDuration(durationMins);
+    appState.profileData.focusForest.trees.unshift({
+      id: generateId(),
+      date: appState.todayStr,
+      minutes: durationMins,
+      species,
+      subject: typeof timer.subject === 'string' ? timer.subject.trim().slice(0, 30) : '',
+      createdAt: Date.now()
+    });
+    if (appState.profileData.focusForest.trees.length > MAX_FOREST_TREES) {
+      appState.profileData.focusForest.trees.length = MAX_FOREST_TREES;
+    }
   }
-  timer.completedTodayMins += Number(timer.durationMins) || 25;
+
   timer.status = 'completed';
   timer.endAt = null;
   timer.remainingMs = 0;
+  appState.focusGiveUpConfirm = false;
+  stopAmbientFocus();
   persistActiveProfileData();
 
-  showToast(`Focus sprint (${timer.durationMins}m) complete! Counts toward your daily focus goal. Tap "Log this as a mission" for XP.`, 'success', 5500);
-  playTimerComplete();
+  if (isBreak) {
+    showToast(`Break (${durationMins}m) complete! Ready to grow another focus tree.`, 'info', 4500);
+    playTimerComplete();
+  } else {
+    const species = treeSpeciesForDuration(durationMins);
+    showToast(
+      `Your ${species} (${durationMins}m) grew in Focus Grove! Tap "Log this as a mission" for +${durationMins} XP.`,
+      'success',
+      5500
+    );
+    playTreeGrown();
+  }
   return true;
 }
 
 function startFocusSprintWithDuration(mins) {
   const duration = Math.max(1, Math.min(180, Math.round(Number(mins) || 25)));
   const ms = duration * 60 * 1000;
+  appState.focusWitheredFlash = false;
+  appState.focusGiveUpConfirm = false;
   appState.profileData.sprintTimer = {
     ...(appState.profileData.sprintTimer || createDefaultSprintTimer()),
+    mode: 'focus',
     status: 'running',
     durationMins: duration,
     endAt: Date.now() + ms,
     remainingMs: ms
   };
   persistActiveProfileData();
-  navigateToTab('log');
+  navigateToTab('focus');
   playTimerStart();
-  showToast(`${duration}-minute focus timer started.`, 'info');
+  showToast(`${duration}-minute Pomodoro tree planted.`, 'info');
+}
+
+function getFocusProgressAndStage(timer) {
+  const totalMs = Math.max(60000, (Number(timer.durationMins) || 25) * 60 * 1000);
+  const remMs = getRemainingTimerMs(timer);
+  const isBreak = timer.mode === 'break';
+  const progress =
+    timer.status === 'completed'
+      ? 1
+      : timer.status === 'idle' && remMs >= totalMs
+        ? 0
+        : Math.max(0, Math.min(1, 1 - remMs / totalMs));
+  const stageStatus = appState.focusWitheredFlash ? 'withered' : timer.status;
+  const stage = treeStageForProgress(progress, stageStatus);
+  const species = treeSpeciesForDuration(timer.durationMins);
+  return { remMs, progress, stage, species, isBreak };
+}
+
+function updateTreeVisualContainer(container, { stageId, species, progress, isBreak, size, isRunning }) {
+  if (!container) return;
+  const pct = isBreak ? 1 - Math.max(0, Math.min(1, progress)) : Math.max(0, Math.min(1, progress));
+  const r = 98;
+  const targetOffset = computeRingDashOffset(pct, r);
+  const tip = computeRingTipCoords(pct, 110, 110, r);
+  const existing = container.querySelector('.focus-tree-svg');
+
+  if (
+    existing &&
+    existing.getAttribute('data-stage') === stageId &&
+    existing.getAttribute('data-species') === species
+  ) {
+    existing.classList.toggle('is-running', Boolean(isRunning));
+    const ring = existing.querySelector('[data-progress-ring="1"]');
+    if (ring) {
+      ring.setAttribute('stroke-dashoffset', String(targetOffset));
+    }
+    const tipEl = existing.querySelector('[data-progress-tip="1"]');
+    if (tipEl) {
+      tipEl.setAttribute('cx', String(tip.cx));
+      tipEl.setAttribute('cy', String(tip.cy));
+      tipEl.setAttribute('r', pct > 0.005 && pct < 0.998 ? '4.5' : '0');
+    }
+    const haloEl = existing.querySelector('[data-progress-halo="1"]');
+    if (haloEl) {
+      haloEl.setAttribute('opacity', isRunning ? '0.55' : '0.22');
+    }
+    return;
+  }
+
+  clear(container);
+  const svg = createFocusTreeSvg({
+    stage: stageId,
+    species,
+    progress,
+    mode: isBreak ? 'break' : 'focus',
+    size,
+    isRunning
+  });
+  const ring = svg.querySelector('[data-progress-ring="1"]');
+  const prefersReduced =
+    typeof window !== 'undefined' &&
+    window.matchMedia &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (ring && pct > 0.005 && !prefersReduced && typeof window.requestAnimationFrame === 'function') {
+    const startOffset = computeRingDashOffset(0, r);
+    ring.setAttribute('stroke-dashoffset', String(startOffset));
+    window.requestAnimationFrame(() => {
+      window.requestAnimationFrame(() => {
+        ring.setAttribute('stroke-dashoffset', String(targetOffset));
+      });
+    });
+  }
+  container.appendChild(svg);
+}
+
+function refreshLiveFocusUi() {
+  const timer = appState.profileData?.sprintTimer;
+  if (!timer) return;
+  const { remMs, progress, stage, species, isBreak } = getFocusProgressAndStage(timer);
+  const clockStr = formatClockMs(remMs);
+
+  const clockEl = document.getElementById('focus-timer-clock');
+  if (clockEl) clockEl.textContent = clockStr;
+
+  const treeWrap = document.getElementById('focus-tree-visual');
+  updateTreeVisualContainer(treeWrap, {
+    stageId: stage.id,
+    species,
+    progress,
+    isBreak,
+    size: 196,
+    isRunning: timer.status === 'running'
+  });
+  const stageLabelEl = document.getElementById('focus-stage-label');
+  if (stageLabelEl) {
+    stageLabelEl.textContent = isBreak ? 'Break sanctuary' : `${species} · ${stage.label}`;
+  }
+
+  if (appState.focusZenOpen) {
+    const zenClock = document.getElementById('focus-zen-clock');
+    if (zenClock) zenClock.textContent = clockStr;
+    const zenTree = document.getElementById('focus-zen-tree');
+    updateTreeVisualContainer(zenTree, {
+      stageId: stage.id,
+      species,
+      progress,
+      isBreak,
+      size: 230,
+      isRunning: timer.status === 'running'
+    });
+    const zenStage = document.getElementById('focus-zen-stage');
+    if (zenStage) {
+      zenStage.textContent = isBreak ? 'Recharging before your next Pomodoro' : `${species} · ${stage.label}`;
+    }
+  }
 }
 
 function renderLogView() {
@@ -1459,48 +1884,117 @@ function renderLogView() {
     })
   ]);
 
-  // Right: Per-Profile Focus Sprint Timer
+  // Right: Compact link card to the dedicated Focus Grove tab (under Missions)
   const timer = appState.profileData.sprintTimer || createDefaultSprintTimer();
-  const remMs = getRemainingTimerMs(timer);
+  const forest = appState.profileData.focusForest || createDefaultFocusForest();
   const completedToday =
     timer.completedTodayDate === appState.todayStr ? Number(timer.completedTodayMins || 0) : 0;
-  const focusGoal = appState.profileData.dailyFocusGoalMins;
 
-  const timerClockEl = el('div', {
-    className: 'timer-display',
-    id: 'focus-timer-clock',
-    textContent: formatClockMs(remMs)
-  });
+  const focusBridgePanel = el('section', { className: 'hud-panel hud-panel--amber' }, [
+    el('div', { className: 'stack' }, [
+      el('div', { className: 'panel-header' }, [
+        el('h2', { className: 'panel-title', textContent: 'POMODORO FOCUS GROVE' }),
+        el('span', {
+          className: 'panel-sub',
+          textContent: `${forest.trees.length} ${forest.trees.length === 1 ? 'tree' : 'trees'} grown`
+        })
+      ]),
+      el('p', {
+        className: 'panel-sub',
+        textContent:
+          timer.status === 'running'
+            ? `Active ${timer.durationMins}m session running (${formatClockMs(getRemainingTimerMs(timer))} left).`
+            : `Today's focus sprints: ${completedToday}m. Plant a Pomodoro tree or launch distraction-free Focus Mode in the Focus tab.`
+      }),
+      el('div', { className: 'banner-actions' }, [
+        el(
+          'button',
+          {
+            type: 'button',
+            className: 'btn btn-primary',
+            id: 'log-open-focus-btn',
+            onClick: () => {
+              playUiTap();
+              navigateToTab('focus');
+            }
+          },
+          timer.status === 'running' ? 'View Running Tree ->' : 'Open Focus Timer ->'
+        )
+      ])
+    ])
+  ]);
 
-  const presetRow = el(
+  grid.appendChild(formPanel);
+  grid.appendChild(focusBridgePanel);
+  root.appendChild(grid);
+}
+
+function renderFocusZenOverlay() {
+  const overlay = document.getElementById('focus-zen-overlay');
+  if (!overlay) return;
+
+  if (!appState.focusZenOpen) {
+    overlay.hidden = true;
+    clear(overlay);
+    return;
+  }
+
+  overlay.hidden = false;
+  clear(overlay);
+
+  const timer = appState.profileData.sprintTimer || createDefaultSprintTimer();
+  const { remMs, progress, stage, species, isBreak } = getFocusProgressAndStage(timer);
+
+  const treeContainer = el('div', { id: 'focus-zen-tree' }, [
+    createFocusTreeSvg({
+      stage: stage.id,
+      species,
+      progress,
+      mode: isBreak ? 'break' : 'focus',
+      size: 230,
+      isRunning: timer.status === 'running'
+    })
+  ]);
+
+  const ambientChoices = [
+    { id: 'off', label: 'Silence' },
+    { id: 'rain', label: 'Soft Rain' },
+    { id: 'cabin', label: 'Cabin Hum' }
+  ];
+  const currentAmbient = getActiveAmbientFocus();
+
+  const ambientRow = el(
     'div',
-    { className: 'preset-row' },
-    [10, 25, 45].map((mins) =>
+    { className: 'focus-zen-ambient', role: 'group', ariaLabel: 'Ambient focus sound' },
+    ambientChoices.map((choice) =>
       el(
         'button',
         {
           type: 'button',
           className: 'preset-btn',
-          'aria-pressed': timer.durationMins === mins ? 'true' : 'false',
-          disabled: timer.status === 'running',
+          'aria-pressed': currentAmbient === choice.id ? 'true' : 'false',
           onClick: () => {
-            timer.durationMins = mins;
-            timer.remainingMs = mins * 60 * 1000;
-            timer.status = 'idle';
-            timer.endAt = null;
-            persistActiveProfileData();
-            playUiTap();
-            renderLogView();
+            if (choice.id === 'off') {
+              stopAmbientFocus();
+              appState.focusAmbientKind = 'off';
+            } else {
+              if (!isSoundEnabled()) {
+                showToast('Enable sound effects in the header to play ambient audio.', 'info');
+                return;
+              }
+              appState.focusAmbientKind = startAmbientFocus(choice.id);
+            }
+            renderFocusZenOverlay();
           }
         },
-        `${mins}m`
+        choice.label
       )
     )
   );
 
-  const timerButtons = [];
+  const zenButtons = [];
   if (timer.status === 'running') {
-    timerButtons.push(
+    zenButtons.push(
       el(
         'button',
         {
@@ -1510,9 +2004,280 @@ function renderLogView() {
             timer.remainingMs = getRemainingTimerMs(timer);
             timer.status = 'paused';
             timer.endAt = null;
+            stopAmbientFocus();
             persistActiveProfileData();
             playUiTap();
-            renderLogView();
+            renderFocusZenOverlay();
+            if (appState.activeTab === 'focus') renderFocusView();
+          }
+        },
+        'Pause'
+      )
+    );
+  } else if (timer.status === 'completed' && !isBreak) {
+    zenButtons.push(
+      el(
+        'button',
+        {
+          type: 'button',
+          className: 'btn btn-primary',
+          onClick: () => {
+            appState.logDraft.date = appState.todayStr;
+            appState.logDraft.minutes = String(timer.durationMins);
+            if (timer.subject) appState.logDraft.subject = timer.subject;
+            appState.logDraft.dirty = true;
+            timer.status = 'idle';
+            timer.remainingMs = timer.durationMins * 60 * 1000;
+            persistActiveProfileData();
+            closeFocusZenMode();
+            navigateToTab('log');
+          }
+        },
+        `Log as mission (+${timer.durationMins} XP)`
+      )
+    );
+  } else {
+    zenButtons.push(
+      el(
+        'button',
+        {
+          type: 'button',
+          className: 'btn btn-primary',
+          onClick: () => {
+            const ms =
+              timer.status === 'paused' && timer.remainingMs > 0
+                ? timer.remainingMs
+                : (Number(timer.durationMins) || 25) * 60 * 1000;
+            appState.focusWitheredFlash = false;
+            timer.status = 'running';
+            timer.endAt = Date.now() + ms;
+            timer.remainingMs = ms;
+            persistActiveProfileData();
+            playTimerStart();
+            if (appState.focusAmbientKind !== 'off' && isSoundEnabled()) {
+              startAmbientFocus(appState.focusAmbientKind);
+            }
+            renderFocusZenOverlay();
+            if (appState.activeTab === 'focus') renderFocusView();
+          }
+        },
+        timer.status === 'paused' ? 'Resume' : 'Start Focus'
+      )
+    );
+  }
+
+  zenButtons.push(
+    el(
+      'button',
+      {
+        type: 'button',
+        className: 'btn btn-ghost',
+        id: 'focus-zen-exit-btn',
+        onClick: () => {
+          playUiTap();
+          closeFocusZenMode();
+        }
+      },
+      'Exit Focus Mode'
+    )
+  );
+
+  overlay.appendChild(
+    el('div', { className: 'focus-zen-card' }, [
+      el('div', { className: 'focus-zen-topbar' }, [
+        el('span', {
+          className: 'focus-zen-subject',
+          textContent: isBreak
+            ? 'Break Mode'
+            : timer.subject
+              ? `Focus · ${timer.subject}`
+              : 'Pomodoro Focus Mode'
+        }),
+        el(
+          'button',
+          {
+            type: 'button',
+            className: 'icon-close-btn',
+            ariaLabel: 'Exit Focus Mode',
+            onClick: () => {
+              playUiTap();
+              closeFocusZenMode();
+            }
+          },
+          '✕'
+        )
+      ]),
+      treeContainer,
+      el('div', { className: 'focus-zen-clock', id: 'focus-zen-clock', textContent: formatClockMs(remMs) }),
+      el('p', {
+        className: 'panel-sub',
+        id: 'focus-zen-stage',
+        textContent: isBreak ? 'Recharging before your next Pomodoro' : `${species} · ${stage.label}`
+      }),
+      ambientRow,
+      el('div', { className: 'focus-zen-actions' }, zenButtons)
+    ])
+  );
+}
+
+function openFocusZenMode() {
+  appState.focusZenOpen = true;
+  if (appState.focusAmbientKind !== 'off' && isSoundEnabled()) {
+    startAmbientFocus(appState.focusAmbientKind);
+  }
+  renderFocusZenOverlay();
+}
+
+function closeFocusZenMode() {
+  if (!appState.focusZenOpen) return;
+  appState.focusZenOpen = false;
+  stopAmbientFocus();
+  renderFocusZenOverlay();
+  if (appState.activeTab === 'focus') renderFocusView();
+}
+
+function renderFocusView() {
+  const root = document.getElementById('view-focus');
+  if (!root) return;
+  clear(root);
+
+  const timer = appState.profileData.sprintTimer || createDefaultSprintTimer();
+  const forest = appState.profileData.focusForest || createDefaultFocusForest();
+  const { remMs, progress, stage, species, isBreak } = getFocusProgressAndStage(timer);
+  const completedToday =
+    timer.completedTodayDate === appState.todayStr ? Number(timer.completedTodayMins || 0) : 0;
+  const focusGoal = appState.profileData.dailyFocusGoalMins;
+
+  const grid = el('div', { className: 'hud-grid' });
+
+  // Left Panel: Pomodoro Tree Studio & Focus Mode launcher
+  const modeTabs = el(
+    'div',
+    { className: 'focus-mode-tabs', role: 'group', ariaLabel: 'Timer mode' },
+    [
+      { mode: 'focus', label: 'Focus Tree' },
+      { mode: 'break', label: 'Break' }
+    ].map((m) =>
+      el(
+        'button',
+        {
+          type: 'button',
+          className: 'focus-mode-tab',
+          'aria-pressed': (timer.mode === 'break' ? 'break' : 'focus') === m.mode ? 'true' : 'false',
+          disabled: timer.status === 'running',
+          onClick: () => {
+            appState.focusWitheredFlash = false;
+            appState.focusGiveUpConfirm = false;
+            timer.mode = m.mode;
+            timer.status = 'idle';
+            timer.endAt = null;
+            timer.durationMins = m.mode === 'break' ? 5 : 25;
+            timer.remainingMs = timer.durationMins * 60 * 1000;
+            persistActiveProfileData();
+            playUiTap();
+            renderFocusView();
+          }
+        },
+        m.label
+      )
+    )
+  );
+
+  const treeVisual = el('div', { id: 'focus-tree-visual' }, [
+    createFocusTreeSvg({
+      stage: stage.id,
+      species,
+      progress,
+      mode: isBreak ? 'break' : 'focus',
+      size: 196,
+      isRunning: timer.status === 'running'
+    })
+  ]);
+
+  const treeStageWrap = el('div', { className: 'focus-tree-stage' }, [
+    treeVisual,
+    el('div', { className: 'focus-stage-caption' }, [
+      el('span', {
+        className: 'focus-stage-label',
+        id: 'focus-stage-label',
+        textContent: isBreak ? 'Break sanctuary' : `${species} · ${stage.label}`
+      }),
+      el('span', { className: 'focus-stage-hint', textContent: isBreak ? 'Rest your eyes, stretch, and hydrate.' : stage.hint })
+    ])
+  ]);
+
+  const timerClockEl = el('div', {
+    className: 'timer-display',
+    id: 'focus-timer-clock',
+    textContent: formatClockMs(remMs)
+  });
+
+  const presets = isBreak ? BREAK_PRESETS : FOCUS_PRESETS;
+  const presetRow = el(
+    'div',
+    { className: 'preset-row' },
+    presets.map((p) =>
+      el(
+        'button',
+        {
+          type: 'button',
+          className: 'preset-btn',
+          'aria-pressed': Number(timer.durationMins) === p.mins ? 'true' : 'false',
+          disabled: timer.status === 'running',
+          onClick: () => {
+            appState.focusWitheredFlash = false;
+            appState.focusGiveUpConfirm = false;
+            timer.durationMins = p.mins;
+            timer.remainingMs = p.mins * 60 * 1000;
+            timer.status = 'idle';
+            timer.endAt = null;
+            persistActiveProfileData();
+            playUiTap();
+            renderFocusView();
+          }
+        },
+        p.label
+      )
+    )
+  );
+
+  // Subject tag selector for Focus sessions
+  const availableSubjects = getAvailableSubjects();
+  const subjectSelect = el('select', {
+    className: 'field-select',
+    id: 'focus-subject-select',
+    disabled: timer.status === 'running',
+    onChange: (e) => {
+      timer.subject = e.target.value;
+      persistActiveProfileData();
+    }
+  });
+  subjectSelect.appendChild(el('option', { value: '', textContent: 'Any subject (optional)' }));
+  availableSubjects.forEach((subj) => {
+    subjectSelect.appendChild(el('option', { value: subj, textContent: subj }));
+  });
+  if (timer.subject && !availableSubjects.includes(timer.subject)) {
+    subjectSelect.appendChild(el('option', { value: timer.subject, textContent: timer.subject }));
+  }
+  subjectSelect.value = timer.subject || '';
+
+  const timerButtons = [];
+  if (timer.status === 'running') {
+    timerButtons.push(
+      el(
+        'button',
+        {
+          type: 'button',
+          className: 'btn btn-secondary',
+          id: 'focus-pause-btn',
+          onClick: () => {
+            timer.remainingMs = getRemainingTimerMs(timer);
+            timer.status = 'paused';
+            timer.endAt = null;
+            stopAmbientFocus();
+            persistActiveProfileData();
+            playUiTap();
+            renderFocusView();
           }
         },
         'Pause'
@@ -1525,17 +2290,23 @@ function renderLogView() {
         {
           type: 'button',
           className: 'btn btn-primary',
+          id: 'focus-start-btn',
           onClick: () => {
-            const ms = timer.status === 'paused' && timer.remainingMs > 0 ? timer.remainingMs : timer.durationMins * 60 * 1000;
+            const ms =
+              timer.status === 'paused' && timer.remainingMs > 0
+                ? timer.remainingMs
+                : (Number(timer.durationMins) || 25) * 60 * 1000;
+            appState.focusWitheredFlash = false;
+            appState.focusGiveUpConfirm = false;
             timer.status = 'running';
             timer.endAt = Date.now() + ms;
             timer.remainingMs = ms;
             persistActiveProfileData();
             playTimerStart();
-            renderLogView();
+            renderFocusView();
           }
         },
-        timer.status === 'paused' ? 'Resume' : 'Start'
+        timer.status === 'paused' ? 'Resume' : isBreak ? 'Start Break' : 'Plant & Start'
       )
     );
   }
@@ -1545,56 +2316,99 @@ function renderLogView() {
       'button',
       {
         type: 'button',
-        className: 'btn btn-ghost',
+        className: 'btn btn-secondary',
+        id: 'focus-zen-mode-btn',
         onClick: () => {
-          timer.status = 'idle';
-          timer.endAt = null;
-          timer.remainingMs = timer.durationMins * 60 * 1000;
-          persistActiveProfileData();
           playUiTap();
-          renderLogView();
+          openFocusZenMode();
         }
       },
-      'Reset'
+      'Enter Focus Mode'
     )
   );
 
-  const timerChildren = [
-    el('div', { className: 'panel-header' }, [
-      el('h2', { className: 'panel-title', textContent: 'FOCUS SPRINT TIMER' }),
-      el('span', { className: 'panel-sub', textContent: `Status: ${timer.status}` })
-    ]),
-    timerClockEl,
-    el('p', {
-      className: 'field-hint',
-      textContent: focusGoal
-        ? `Daily focus goal: ${completedToday}m / ${focusGoal}m completed today. (XP is added only when you log the mission.)`
-        : `Completed today: ${completedToday}m. Sprint minutes count toward daily focus goal; XP is added only when you log the mission.`
-    }),
-    presetRow,
-    el('div', { className: 'banner-actions' }, timerButtons)
-  ];
+  const isMidFocus = !isBreak && (timer.status === 'running' || timer.status === 'paused') && progress > 0.02;
+  timerButtons.push(
+    el(
+      'button',
+      {
+        type: 'button',
+        className: isMidFocus && appState.focusGiveUpConfirm ? 'btn btn-danger' : 'btn btn-ghost',
+        id: 'focus-reset-btn',
+        onClick: () => {
+          if (isMidFocus && !appState.focusGiveUpConfirm) {
+            appState.focusGiveUpConfirm = true;
+            playUiTap();
+            renderFocusView();
+            return;
+          }
+          if (isMidFocus) {
+            if (!appState.profileData.focusForest) appState.profileData.focusForest = createDefaultFocusForest();
+            appState.profileData.focusForest.witheredCount =
+              (Number(appState.profileData.focusForest.witheredCount) || 0) + 1;
+            appState.focusWitheredFlash = true;
+            playDelete();
+            showToast('Session ended early — your tree withered.', 'warn');
+          } else {
+            appState.focusWitheredFlash = false;
+            playUiTap();
+          }
+          appState.focusGiveUpConfirm = false;
+          timer.status = 'idle';
+          timer.endAt = null;
+          timer.remainingMs = (Number(timer.durationMins) || 25) * 60 * 1000;
+          stopAmbientFocus();
+          persistActiveProfileData();
+          renderFocusView();
+        }
+      },
+      isMidFocus
+        ? appState.focusGiveUpConfirm
+          ? 'Confirm Give Up (Withers Tree)'
+          : 'Give Up'
+        : 'Reset'
+    )
+  );
 
-  if (timer.status === 'completed') {
-    timerChildren.push(
+  const studioChildren = [
+    el('div', { className: 'panel-header' }, [
+      el('h2', { className: 'panel-title', textContent: 'POMODORO FOCUS TREE' }),
+      modeTabs
+    ]),
+    treeStageWrap,
+    timerClockEl,
+    presetRow,
+    !isBreak
+      ? el('div', { className: 'focus-subject-row' }, [
+          el('label', { className: 'field-label', for: 'focus-subject-select', textContent: 'Focus Subject' }),
+          subjectSelect
+        ])
+      : null,
+    el('div', { className: 'banner-actions' }, timerButtons)
+  ].filter(Boolean);
+
+  if (timer.status === 'completed' && !isBreak) {
+    studioChildren.push(
       el('div', { className: 'alert-card alert-card--success' }, [
         el('p', {
           className: 'alert-text',
-          textContent: `Your ${timer.durationMins}-minute sprint is complete! Log it now to claim +${timer.durationMins} XP.`
+          textContent: `Your ${species} (${timer.durationMins}m) grew! Log it now to claim +${timer.durationMins} XP.`
         }),
         el(
           'button',
           {
             type: 'button',
             className: 'btn btn-primary btn-sm',
+            id: 'focus-log-mission-btn',
             onClick: () => {
               appState.logDraft.date = appState.todayStr;
               appState.logDraft.minutes = String(timer.durationMins);
+              if (timer.subject) appState.logDraft.subject = timer.subject;
               appState.logDraft.dirty = true;
               timer.status = 'idle';
               timer.remainingMs = timer.durationMins * 60 * 1000;
               persistActiveProfileData();
-              renderLogView();
+              navigateToTab('log');
               document.getElementById('add-topic')?.focus();
             }
           },
@@ -1604,12 +2418,90 @@ function renderLogView() {
     );
   }
 
-  const timerPanel = el('section', { className: 'hud-panel hud-panel--amber' }, [
-    el('div', { className: 'stack' }, timerChildren)
+  const studioPanel = el('section', { className: 'hud-panel hud-panel--emerald' }, [
+    el('div', { className: 'stack' }, studioChildren)
   ]);
 
-  grid.appendChild(formPanel);
-  grid.appendChild(timerPanel);
+  // Right Panel: Focus Grove (Grown Forest & Daily Goal)
+  const grownTrees = Array.isArray(forest.trees) ? forest.trees : [];
+  const totalFocusMins = grownTrees.reduce((sum, t) => sum + (Number(t.minutes) || 0), 0);
+  const forestHeaderSub = focusGoal
+    ? `Today: ${completedToday}m / ${focusGoal}m goal`
+    : `Today: ${completedToday}m focused`;
+
+  const grovePanelChildren = [
+    el('div', { className: 'panel-header' }, [
+      el('h2', { className: 'panel-title', textContent: 'YOUR FOCUS GROVE' }),
+      el('span', { className: 'panel-sub', textContent: forestHeaderSub })
+    ]),
+    el('div', { className: 'forest-stats-row' }, [
+      el('div', { className: 'forest-stat' }, [
+        el('span', { className: 'forest-stat-val', id: 'forest-grown-count', textContent: String(grownTrees.length) }),
+        el('span', { className: 'forest-stat-label', textContent: 'Trees Grown' })
+      ]),
+      el('div', { className: 'forest-stat' }, [
+        el('span', { className: 'forest-stat-val', textContent: formatMinutes(totalFocusMins) }),
+        el('span', { className: 'forest-stat-label', textContent: 'Total Harvested' })
+      ]),
+      el('div', { className: 'forest-stat' }, [
+        el('span', { className: 'forest-stat-val', textContent: String(Number(forest.witheredCount) || 0) }),
+        el('span', { className: 'forest-stat-label', textContent: 'Withered' })
+      ])
+    ])
+  ];
+
+  if (focusGoal) {
+    const goalPct = Math.min(100, Math.floor((completedToday / focusGoal) * 100));
+    grovePanelChildren.push(
+      el('div', { className: 'stack' }, [
+        el('div', { className: 'panel-header' }, [
+          el('span', { className: 'field-label', textContent: 'Daily Focus Goal' }),
+          el('span', { className: 'panel-sub', textContent: `${goalPct}% (${completedToday}m / ${focusGoal}m)` })
+        ]),
+        el('div', { className: 'progress-track' }, [
+          el('div', {
+            className: 'progress-fill',
+            style: { width: `${goalPct}%` }
+          })
+        ])
+      ])
+    );
+  }
+
+  if (grownTrees.length === 0) {
+    grovePanelChildren.push(
+      el('div', { className: 'empty-state' }, [
+        el('p', {
+          textContent: 'No trees planted yet. Start a 25-minute Pomodoro on the left to grow your first Pine tree.'
+        })
+      ])
+    );
+  } else {
+    const recentTrees = grownTrees.slice(0, 24);
+    grovePanelChildren.push(
+      el(
+        'div',
+        { className: 'forest-grid', id: 'focus-forest-grid' },
+        recentTrees.map((tree) =>
+          el('div', { className: 'forest-tree-card' }, [
+            createMiniTreeBadgeSvg(tree.species),
+            el('span', { className: 'forest-tree-species', textContent: tree.species }),
+            el('span', {
+              className: 'forest-tree-meta',
+              textContent: tree.subject ? `${tree.minutes}m · ${tree.subject}` : `${tree.minutes}m`
+            })
+          ])
+        )
+      )
+    );
+  }
+
+  const grovePanel = el('section', { className: 'hud-panel' }, [
+    el('div', { className: 'stack' }, grovePanelChildren)
+  ]);
+
+  grid.appendChild(studioPanel);
+  grid.appendChild(grovePanel);
   root.appendChild(grid);
 }
 
@@ -2019,7 +2911,8 @@ function exportActiveProfileJson() {
       dailyFocusGoalMins: appState.profileData.dailyFocusGoalMins,
       entries: appState.profileData.entries,
       unlockedAchievements: appState.profileData.unlockedAchievements,
-      raid: sanitizeRaidState(appState.profileData.raid)
+      raid: sanitizeRaidState(appState.profileData.raid),
+      focusForest: sanitizeFocusForest(appState.profileData.focusForest)
     }
   };
   const safeName = profile.nickname.toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'operator';
@@ -2425,7 +3318,138 @@ function renderSettingsView() {
           },
           isSoundEnabled() ? 'Sound Effects: On' : 'Sound Effects: Muted'
         ),
+        el(
+          'button',
+          {
+            type: 'button',
+            className: 'btn btn-ghost',
+            id: 'settings-replay-intro-btn',
+            onClick: () => {
+              const startReplay = () => initIntroSequence({ forceReplay: true });
+              if (isSoundEnabled() && !isAudioRunning()) {
+                unlockAudio().then(startReplay);
+              } else {
+                startReplay();
+              }
+            }
+          },
+          'Replay Launch Intro'
+        ),
+        el(
+          'button',
+          {
+            type: 'button',
+            className: 'btn btn-ghost',
+            id: 'settings-preflight-toggle-btn',
+            'aria-pressed': readSkipPreflightPref() ? 'true' : 'false',
+            onClick: () => {
+              const nextSkip = !readSkipPreflightPref();
+              writeSkipPreflightPref(nextSkip);
+              playUiTap();
+              renderSettingsView();
+              showToast(
+                nextSkip
+                  ? 'Pre-flight cockpit disabled on startup. Use Replay Launch Intro anytime.'
+                  : 'Jet cockpit startup enabled on load.',
+                'info'
+              );
+            }
+          },
+          readSkipPreflightPref() ? 'Cockpit Startup: Skipped' : 'Cockpit Startup: Required'
+        ),
         el('span', { className: 'field-hint', textContent: 'Practice (no rewards)' })
+      ])
+    ])
+  );
+
+  // 6. HUD Accent & Custom Theme Color (last option in Settings)
+  const activeProfile = getActiveProfile();
+  const currentAccent = normalizeHexAccent(activeProfile?.accent, ALLOWED_ACCENTS[0]);
+  const accentHexBadgeText = el('span', { id: 'settings-accent-hex-text', textContent: currentAccent });
+  const customPickerInput = el('input', {
+    id: 'settings-custom-accent-input',
+    type: 'color',
+    className: 'accent-color-input',
+    value: currentAccent.toLowerCase(),
+    'aria-label': 'Pick a custom HUD accent color'
+  });
+
+  let presetButtons = [];
+  const syncAccentControls = (hex) => {
+    const normalized = normalizeHexAccent(hex, ALLOWED_ACCENTS[0]);
+    accentHexBadgeText.textContent = normalized;
+    customPickerInput.value = normalized.toLowerCase();
+    presetButtons.forEach((btn, idx) => {
+      btn.setAttribute('aria-pressed', ACCENT_PRESETS[idx].hex === normalized ? 'true' : 'false');
+    });
+  };
+
+  presetButtons = ACCENT_PRESETS.map((preset) =>
+    el(
+      'button',
+      {
+        type: 'button',
+        className: 'swatch-btn',
+        style: `background-color: ${preset.hex}`,
+        title: `${preset.name} (${preset.hex})`,
+        'aria-label': `${preset.name} accent ${preset.hex}`,
+        'aria-pressed': currentAccent === preset.hex ? 'true' : 'false',
+        onClick: () => {
+          const saved = saveActiveProfileAccent(preset.hex, { announce: true });
+          syncAccentControls(saved);
+        }
+      },
+      ''
+    )
+  );
+
+  customPickerInput.addEventListener('input', (e) => {
+    const previewHex = applyAccentColor(e.target.value);
+    accentHexBadgeText.textContent = previewHex;
+    presetButtons.forEach((btn, idx) => {
+      btn.setAttribute('aria-pressed', ACCENT_PRESETS[idx].hex === previewHex ? 'true' : 'false');
+    });
+  });
+
+  customPickerInput.addEventListener('change', (e) => {
+    const saved = saveActiveProfileAccent(e.target.value, { announce: true });
+    syncAccentControls(saved);
+  });
+
+  stack.appendChild(
+    el('section', { className: 'hud-panel', id: 'settings-accent-panel' }, [
+      el('div', { className: 'panel-header' }, [
+        el('h2', { className: 'panel-title', textContent: 'HUD ACCENT THEME' }),
+        el('span', { className: 'panel-sub', textContent: `Profile: ${activeProfile.nickname}` })
+      ]),
+      el('p', {
+        className: 'panel-sub',
+        style: 'margin-bottom: 12px',
+        textContent: 'Choose a preset cockpit accent color or customize your own hue. Saved to your active profile.'
+      }),
+      el('div', { className: 'swatch-row', role: 'group', 'aria-label': 'Preset HUD accent colors' }, presetButtons),
+      el('div', { className: 'accent-custom-row' }, [
+        el('label', { className: 'accent-picker-label', for: 'settings-custom-accent-input' }, [
+          customPickerInput,
+          el('span', { textContent: 'Custom Color' })
+        ]),
+        el('span', { className: 'accent-hex-badge' }, [
+          el('span', { className: 'accent-hex-dot', 'aria-hidden': 'true' }),
+          accentHexBadgeText
+        ]),
+        el(
+          'button',
+          {
+            type: 'button',
+            className: 'btn btn-ghost btn-sm',
+            id: 'settings-accent-reset-btn',
+            onClick: () => {
+              const saved = saveActiveProfileAccent(ALLOWED_ACCENTS[0], { announce: true });
+              syncAccentControls(saved);
+            }
+          },
+          'Reset Default'
+        )
       ])
     ])
   );
@@ -2620,6 +3644,14 @@ function openProfileFormModal(editingProfile) {
         return btn;
       });
 
+      const customAccentInput = el('input', {
+        id: 'profile-custom-accent-input',
+        type: 'color',
+        className: 'accent-color-input',
+        value: normalizeHexAccent(selectedAccent, ALLOWED_ACCENTS[0]).toLowerCase(),
+        'aria-label': 'Custom HUD accent color'
+      });
+
       const accentBtns = ALLOWED_ACCENTS.map((hex) => {
         const btn = el(
           'button',
@@ -2628,9 +3660,10 @@ function openProfileFormModal(editingProfile) {
             className: 'swatch-btn',
             style: `background-color: ${hex}`,
             'aria-label': `Accent color ${hex}`,
-            'aria-pressed': selectedAccent === hex ? 'true' : 'false',
+            'aria-pressed': selectedAccent.toUpperCase() === hex ? 'true' : 'false',
             onClick: () => {
               selectedAccent = hex;
+              customAccentInput.value = hex.toLowerCase();
               accentBtns.forEach((b, idx) =>
                 b.setAttribute('aria-pressed', ALLOWED_ACCENTS[idx] === hex ? 'true' : 'false')
               );
@@ -2639,6 +3672,13 @@ function openProfileFormModal(editingProfile) {
           ''
         );
         return btn;
+      });
+
+      customAccentInput.addEventListener('input', (e) => {
+        selectedAccent = normalizeHexAccent(e.target.value, ALLOWED_ACCENTS[0]);
+        accentBtns.forEach((b, idx) =>
+          b.setAttribute('aria-pressed', ALLOWED_ACCENTS[idx] === selectedAccent ? 'true' : 'false')
+        );
       });
 
       const form = el(
@@ -2703,7 +3743,13 @@ function openProfileFormModal(editingProfile) {
           ]),
           el('div', { className: 'field-group' }, [
             el('span', { className: 'field-label', textContent: 'HUD Accent Colour' }),
-            el('div', { className: 'swatch-row' }, accentBtns)
+            el('div', { className: 'swatch-row', style: 'align-items: center;' }, [
+              ...accentBtns,
+              el('label', { className: 'accent-picker-label', for: 'profile-custom-accent-input', style: 'min-height: 44px; padding: 4px 10px;' }, [
+                customAccentInput,
+                el('span', { textContent: 'Custom' })
+              ])
+            ])
           ]),
           el('div', { className: 'banner-actions' }, [
             el('button', { type: 'submit', className: 'btn btn-primary' }, isEdit ? 'Save Profile' : 'Create & Switch'),
@@ -2713,6 +3759,280 @@ function openProfileFormModal(editingProfile) {
       );
 
       body.appendChild(form);
+    }
+  });
+}
+
+function openFirstTimeOnboardingModal({ onDone } = {}) {
+  openModal({
+    title: 'PILOT & STREAM SETUP',
+    onClose: () => {
+      markOnboardingCompleted();
+      renderSystemBanners();
+      if (typeof onDone === 'function') onDone();
+    },
+    renderContent: (body, close) => {
+      const activeProfile = getActiveProfile();
+      let selectedTrack = ['PCM', 'PCB', 'Commerce', 'Custom'].includes(appState.profileData?.track)
+        ? appState.profileData.track
+        : 'PCM';
+      let selectedAvatar = ALLOWED_AVATARS.includes(activeProfile?.avatar)
+        ? activeProfile.avatar
+        : ALLOWED_AVATARS[0];
+
+      const nameInput = el('input', {
+        id: 'onboarding-name-input',
+        type: 'text',
+        className: 'input',
+        maxlength: '20',
+        placeholder: 'Enter your name or callsign',
+        value: activeProfile?.nickname && activeProfile.nickname !== 'Operator' ? activeProfile.nickname : ''
+      });
+      const errEl = el('div', { id: 'onboarding-name-error', className: 'field-error', hidden: true });
+
+      const streamMeta = [
+        { id: 'PCM', title: 'PCM', sub: 'Physics · Chemistry · Mathematics' },
+        { id: 'PCB', title: 'PCB', sub: 'Physics · Chemistry · Biology' },
+        { id: 'Commerce', title: 'Commerce', sub: 'Accountancy · Business Studies · Economics' },
+        { id: 'Custom', title: 'Custom', sub: 'Set up your own subjects anytime' }
+      ];
+
+      const streamBtns = streamMeta.map((s) =>
+        el(
+          'button',
+          {
+            type: 'button',
+            className: 'onboarding-stream-card',
+            'data-stream': s.id,
+            'aria-pressed': selectedTrack === s.id ? 'true' : 'false',
+            onClick: () => {
+              selectedTrack = s.id;
+              playUiTap();
+              streamBtns.forEach((b) =>
+                b.setAttribute('aria-pressed', b.getAttribute('data-stream') === selectedTrack ? 'true' : 'false')
+              );
+            }
+          },
+          [
+            el('span', { className: 'onboarding-stream-title', textContent: s.title }),
+            el('span', { className: 'onboarding-stream-sub', textContent: s.sub })
+          ]
+        )
+      );
+
+      const avatarBtns = ALLOWED_AVATARS.map((av) =>
+        el(
+          'button',
+          {
+            type: 'button',
+            className: 'onboarding-avatar-btn',
+            'data-avatar': av,
+            'aria-label': `Choose profile picture ${av}`,
+            'aria-pressed': selectedAvatar === av ? 'true' : 'false',
+            onClick: () => {
+              selectedAvatar = av;
+              playUiTap();
+              avatarBtns.forEach((b) =>
+                b.setAttribute('aria-pressed', b.getAttribute('data-avatar') === selectedAvatar ? 'true' : 'false')
+              );
+            }
+          },
+          av
+        )
+      );
+
+      const form = el(
+        'form',
+        {
+          id: 'onboarding-form',
+          className: 'form-grid',
+          onSubmit: (e) => {
+            e.preventDefault();
+            const res = validateOnboardingInput({
+              nickname: nameInput.value,
+              track: selectedTrack,
+              avatar: selectedAvatar
+            });
+            if (!res.valid) {
+              nameInput.setAttribute('aria-invalid', 'true');
+              errEl.textContent = res.errors.nickname;
+              errEl.hidden = false;
+              playError();
+              nameInput.focus();
+              return;
+            }
+
+            const currentId = getActiveProfile().id;
+            appState.registry.profiles = appState.registry.profiles.map((p) =>
+              p.id === currentId
+                ? { ...p, nickname: res.cleaned.nickname, avatar: res.cleaned.avatar }
+                : p
+            );
+            saveProfilesRegistry(appState.registry);
+
+            appState.profileData.track = res.cleaned.track;
+            appState.profileData.trackBannerDismissed = true;
+            if (!appState.logDraft.dirty) {
+              appState.logDraft.subject = TRACK_SUBJECTS[res.cleaned.track]?.[0] || 'Mathematics';
+            }
+            persistActiveProfileData();
+            markOnboardingCompleted();
+
+            playTargetSaved();
+            close();
+            renderAll();
+            showToast(`Welcome aboard, ${res.cleaned.nickname} (${res.cleaned.track})!`, 'success');
+          }
+        },
+        [
+          el('p', {
+            className: 'field-hint',
+            textContent: 'Set up your pilot callsign, study stream, and profile picture to personalize your HUD.'
+          }),
+          el('div', { className: 'field-group' }, [
+            el('label', { className: 'field-label', for: 'onboarding-name-input', textContent: '1. Your Name' }),
+            nameInput,
+            errEl
+          ]),
+          el('div', { className: 'field-group' }, [
+            el('span', { className: 'field-label', textContent: '2. Selected Stream' }),
+            el('div', { className: 'onboarding-stream-grid', role: 'group', 'aria-label': 'Selected Stream' }, streamBtns)
+          ]),
+          el('div', { className: 'field-group' }, [
+            el('span', { className: 'field-label', textContent: '3. Profile Pic' }),
+            el('div', { className: 'onboarding-avatar-grid', role: 'group', 'aria-label': 'Profile Pic' }, avatarBtns)
+          ]),
+          el('div', { className: 'banner-actions' }, [
+            el('button', { type: 'submit', id: 'onboarding-submit-btn', className: 'btn btn-primary' }, 'Enter Command HUD'),
+            el(
+              'button',
+              {
+                type: 'button',
+                id: 'onboarding-skip-btn',
+                className: 'btn btn-ghost',
+                onClick: () => {
+                  playUiTap();
+                  close();
+                }
+              },
+              'Skip for now'
+            )
+          ])
+        ]
+      );
+
+      body.appendChild(form);
+      window.setTimeout(() => nameInput.focus(), 40);
+    }
+  });
+}
+
+function openArmoryModal() {
+  openModal({
+    title: 'OPERATOR ARMORY & FLIGHT LOADOUT',
+    renderContent: (body, close) => {
+      const armory = evaluateArmoryGear(appState.profileData, appState.todayStr);
+
+      const head = el('div', { className: 'armory-modal-header' }, [
+        el('p', {
+          className: 'panel-sub',
+          textContent:
+            'Equip tactical aerospace gear earned through study consistency, boss raids, focus sprints, and level milestones.'
+        }),
+        el('div', { className: 'armory-progress-pill' }, [
+          el('span', { textContent: `Flight Readiness: ${armory.unlockedCount} / ${armory.totalCount} Discovered` })
+        ])
+      ]);
+      body.appendChild(head);
+
+      const grid = el('div', { className: 'armory-grid' });
+      for (const gear of armory.gearList) {
+        const isEquipped = gear.isEquipped;
+        const isUnlocked = gear.unlocked;
+        const rarityColor =
+          gear.rarityColor ||
+          (gear.rarity === 'Legendary' || gear.rarity === 'Elite Gold'
+            ? '#FBBF24'
+            : gear.rarity === 'Spec-Ops' || gear.rarity === 'Epic'
+              ? '#F472B6'
+              : gear.rarity === 'Rare'
+                ? '#34D399'
+                : '#22D3EE');
+        const raritySlug = gear.rarity.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+
+        const card = el(
+          'div',
+          {
+            className: `armory-card ${isEquipped ? 'is-equipped' : ''} ${!isUnlocked ? 'is-locked' : ''}`,
+            dataset: { gearId: gear.id }
+          },
+          [
+            el('div', { className: 'armory-card-top' }, [
+              el(
+                'div',
+                {
+                  className: 'armory-card-icon-wrap',
+                  style: `border-color: ${isUnlocked ? rarityColor : 'rgba(148,163,184,0.2)'}`
+                },
+                [createGearIconSvg(gear.id, isUnlocked ? rarityColor : '#64748B', 32)]
+              ),
+              el('div', { className: 'armory-card-meta' }, [
+                el('div', { className: 'armory-card-title-row' }, [
+                  el('h4', { className: 'armory-gear-name', textContent: gear.name }),
+                  el('span', {
+                    className: `armory-rarity-badge rarity-${raritySlug}`,
+                    textContent: gear.rarity
+                  })
+                ]),
+                el('span', { className: 'armory-gear-slot', textContent: `Slot: ${gear.slot}` })
+              ])
+            ]),
+            el('p', { className: 'armory-gear-lore', textContent: gear.lore }),
+            el('div', { className: 'armory-gear-buff' }, [
+              el('span', { className: 'buff-icon', 'aria-hidden': 'true', textContent: '⚡' }),
+              el('span', { className: 'buff-text', textContent: gear.bonusText })
+            ]),
+            el('div', { className: 'armory-card-footer' }, [
+              !isUnlocked
+                ? el('div', { className: 'armory-lock-info' }, [
+                    el('span', { className: 'armory-req-text', textContent: `🔒 ${gear.requirementText}` }),
+                    el('div', { className: 'progress-track' }, [
+                      el('div', {
+                        className: 'progress-fill progress-fill--amber',
+                        style: `width: ${gear.progressPercent}%`
+                      })
+                    ])
+                  ])
+                : isEquipped
+                  ? el('button', { type: 'button', className: 'btn btn-secondary btn-sm', disabled: true }, '✓ Active Loadout')
+                  : el(
+                      'button',
+                      {
+                        type: 'button',
+                        className: 'btn btn-primary btn-sm',
+                        onClick: () => {
+                          appState.profileData.equippedGear = gear.id;
+                          persistActiveProfileData();
+                          playAchievement();
+                          showToast(`Equipped ${gear.name} to active loadout!`, 'success');
+                          close();
+                          renderAll();
+                        }
+                      },
+                      'Equip Flight Gear'
+                    )
+            ])
+          ]
+        );
+        grid.appendChild(card);
+      }
+      body.appendChild(grid);
+
+      body.appendChild(
+        el('div', { className: 'modal-footer-action', style: 'margin-top: 16px; text-align: right;' }, [
+          el('button', { type: 'button', className: 'btn btn-ghost', onClick: close }, 'Return to Flight Line')
+        ])
+      );
     }
   });
 }
@@ -2767,7 +4087,9 @@ function renderAll() {
   else if (appState.activeTab === 'skills') renderSkillsView();
   else if (appState.activeTab === 'log') renderLogView();
   else if (appState.activeTab === 'missions') renderMissionsView();
+  else if (appState.activeTab === 'focus') renderFocusView();
   else if (appState.activeTab === 'settings') renderSettingsView();
+  if (appState.focusZenOpen) renderFocusZenOverlay();
 }
 
 function startTimersAndWatchers() {
@@ -2778,13 +4100,12 @@ function startTimersAndWatchers() {
     if (!timer || timer.status !== 'running') return;
     const finished = completeFocusSprintIfDue(Date.now());
     if (finished) {
-      if (appState.activeTab === 'log') renderLogView();
+      if (appState.activeTab === 'focus') renderFocusView();
+      else if (appState.activeTab === 'log') renderLogView();
+      if (appState.focusZenOpen) renderFocusZenOverlay();
       return;
     }
-    const clockEl = document.getElementById('focus-timer-clock');
-    if (clockEl) {
-      clockEl.textContent = formatClockMs(getRemainingTimerMs(timer));
-    }
+    refreshLiveFocusUi();
   }, 1000);
 
   // Midnight rollover watcher (on focus + every 60s)
@@ -2884,11 +4205,44 @@ function syncHeaderSoundButton(enabled) {
  * Stage 2 (3.15–5.2s): RAIDMODE logo lock-on & light sweep
  * Stage 3 (5.2–5.9s): Smooth overlay exit + HUD reveal + DOM cleanup
  */
-function initIntroSequence() {
+let cancelActiveIntro = null;
+
+function readSkipPreflightPref() {
+  try {
+    return typeof window !== 'undefined' && window.localStorage?.getItem(SKIP_PREFLIGHT_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function writeSkipPreflightPref(skip) {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(SKIP_PREFLIGHT_KEY, skip ? '1' : '0');
+    }
+  } catch {
+    // Ignore storage errors cleanly
+  }
+}
+
+/**
+ * Sequences the 4-stage product-launch flow:
+ * Stage 0: Fighter-jet cockpit switches + "Launch Mission" gate (unlocks Web Audio naturally on mobile)
+ * Stage 1 (0–3.2s): Supersonic jet overhead fly-by
+ * Stage 2 (3.2–5.25s): RAIDMODE logo lock-on & light sweep
+ * Stage 3 (5.25–5.95s): Smooth overlay exit + HUD reveal + DOM cleanup
+ */
+function initIntroSequence({ forceReplay = false, onComplete = null } = {}) {
   const overlay = document.getElementById('intro-overlay');
   if (!overlay) {
     document.body.classList.add('hud-ready');
+    if (typeof onComplete === 'function') onComplete();
     return;
+  }
+
+  if (typeof cancelActiveIntro === 'function') {
+    cancelActiveIntro();
+    cancelActiveIntro = null;
   }
 
   const reducedMotion =
@@ -2897,57 +4251,422 @@ function initIntroSequence() {
     window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
   const params = new URLSearchParams(window.location.search);
-  if (reducedMotion || params.get('autostart') === '1') {
+  if (!forceReplay && (reducedMotion || params.get('autostart') === '1' || readSkipPreflightPref())) {
     overlay.hidden = true;
+    overlay.classList.remove('preflight-pending');
     document.body.classList.remove('intro-playing');
     document.body.classList.add('hud-ready');
+    if (typeof onComplete === 'function') onComplete();
     return;
   }
 
+  if (forceReplay && reducedMotion) {
+    showToast('Reduced motion is enabled on your device.', 'info');
+    if (typeof onComplete === 'function') onComplete();
+    return;
+  }
+
+  const preflightStage = document.getElementById('preflight-stage');
+  const launchBezel = document.getElementById('cockpit-launch-bezel');
+  const launchBtn = document.getElementById('launch-mission-btn');
+  const launchKicker = document.getElementById('launch-mission-kicker');
+  const launchCount = document.getElementById('launch-mission-count');
+  const reactorBox = document.querySelector('.cockpit-reactor');
+  const reactorPctEl = document.getElementById('cockpit-reactor-pct');
+  const reactorFillEl = document.getElementById('cockpit-reactor-fill');
+  const skipBtn = document.getElementById('preflight-skip-btn');
+  const hintEl = document.getElementById('preflight-hint');
+  const promptBtn = document.getElementById('intro-sound-prompt');
+  const switches = Array.from(document.querySelectorAll('[data-cockpit-switch]'));
+
+  const resetOverlayAnimations = () => {
+    overlay.classList.remove('stage-logo', 'stage-exit', 'hidden');
+    overlay.hidden = false;
+    overlay.classList.add('intro-reset');
+    void overlay.offsetWidth;
+    overlay.classList.remove('intro-reset');
+  };
+
+  resetOverlayAnimations();
+  document.body.classList.remove('hud-ready');
   document.body.classList.add('intro-playing');
 
-  // Stage 2: Trigger RAIDMODE logo reveal immediately after jet clears screen (3.2s)
-  const tLogo = window.setTimeout(() => {
-    overlay.classList.add('stage-logo');
-  }, 3200);
+  let tLogo = null;
+  let tReveal = null;
+  let tCleanup = null;
+  let tShake = null;
+  const chargeRafIds = [0, 0, 0];
 
-  // Stage 3: Fade out intro overlay & reveal the HUD underneath (5.25s)
-  const tReveal = window.setTimeout(() => {
-    overlay.classList.add('stage-exit', 'hidden');
+  const hidePrompt = () => {
+    if (promptBtn) promptBtn.hidden = true;
+  };
+  hidePrompt();
+
+  const introAudioState = {
+    stage: 0,
+    stage1Played: false,
+    stage2Played: false,
+    stage3Played: false,
+    done: false
+  };
+  let introStartMs = 0;
+  const gestureEvents = ['touchstart', 'touchend', 'pointerdown', 'click', 'keydown'];
+
+  const onIntroGesture = () => {
+    if (introAudioState.done || introAudioState.stage === 0 || !isSoundEnabled()) {
+      hidePrompt();
+      return;
+    }
+    unlockAudio().then((running) => {
+      if (!running || introAudioState.done || !isSoundEnabled()) return;
+      hidePrompt();
+      const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      const elapsedSec = Math.max(0, (nowMs - introStartMs) / 1000);
+      if (introAudioState.stage === 1 && !introAudioState.stage1Played) {
+        introAudioState.stage1Played = playIntroJetFlyBy({ elapsedSec });
+      } else if (introAudioState.stage === 2 && !introAudioState.stage2Played) {
+        introAudioState.stage2Played = playIntroLogoReveal();
+      } else if (introAudioState.stage === 3 && !introAudioState.stage3Played) {
+        introAudioState.stage3Played = playIntroHudReady();
+      }
+    });
+  };
+
+  const cleanupFlybyListeners = () => {
+    gestureEvents.forEach((evt) => {
+      document.removeEventListener(evt, onIntroGesture);
+    });
+  };
+
+  const stopChargeAnimations = () => {
+    chargeRafIds.forEach((id, idx) => {
+      if (id) {
+        window.cancelAnimationFrame(id);
+        chargeRafIds[idx] = 0;
+      }
+    });
+  };
+
+  const startFlightAnimation = () => {
+    if (introAudioState.done || introAudioState.stage >= 1) return;
+    introAudioState.stage = 1;
+    stopChargeAnimations();
+    cleanupPreflightListeners();
+    if (preflightStage) preflightStage.hidden = true;
+    overlay.classList.remove('preflight-pending');
+    resetOverlayAnimations();
+
+    introStartMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    introAudioState.stage1Played = playIntroJetFlyBy({ elapsedSec: 0 });
+    if (promptBtn) {
+      promptBtn.hidden = introAudioState.stage1Played || !isSoundEnabled();
+    }
+
+    gestureEvents.forEach((evt) => {
+      document.addEventListener(evt, onIntroGesture, { passive: true });
+    });
+
+    tLogo = window.setTimeout(() => {
+      introAudioState.stage = 2;
+      overlay.classList.add('stage-logo');
+      introAudioState.stage2Played = playIntroLogoReveal();
+      if (introAudioState.stage2Played) hidePrompt();
+    }, 3200);
+
+    tReveal = window.setTimeout(() => {
+      introAudioState.stage = 3;
+      hidePrompt();
+      overlay.classList.add('stage-exit', 'hidden');
+      document.body.classList.remove('intro-playing');
+      document.body.classList.add('hud-ready');
+      introAudioState.stage3Played = playIntroHudReady();
+    }, 5250);
+
+    tCleanup = window.setTimeout(() => {
+      introAudioState.done = true;
+      hidePrompt();
+      overlay.hidden = true;
+      overlay.classList.remove('stage-logo', 'stage-exit');
+      cleanupFlybyListeners();
+      cancelActiveIntro = null;
+      if (typeof onComplete === 'function') onComplete();
+    }, 5950);
+  };
+
+  // Stage 0: Charging-up cockpit switches + big red Launch Mission button
+  const CHARGE_DURATION_MS = 620;
+  const switchStates = ['off', 'off', 'off']; // 'off' | 'charging' | 'charged'
+  const chargePcts = [0, 0, 0];
+
+  const syncCockpitUi = () => {
+    const armedCount = switchStates.filter((s) => s === 'charged').length;
+    const chargingCount = switchStates.filter((s) => s === 'charging').length;
+    const totalPct = Math.round((chargePcts[0] + chargePcts[1] + chargePcts[2]) / 3);
+
+    switches.forEach((btn, idx) => {
+      const state = switchStates[idx];
+      const pct = Math.round(chargePcts[idx]);
+      const isCharged = state === 'charged';
+      const isCharging = state === 'charging';
+
+      btn.setAttribute('aria-pressed', isCharged ? 'true' : 'false');
+      btn.classList.toggle('is-charging', isCharging);
+      btn.classList.toggle('is-charged', isCharged);
+      btn.style.setProperty('--charge-pct', `${pct}%`);
+      if (isCharged || isCharging) btn.classList.remove('is-needed');
+
+      const pctEl = btn.querySelector('.switch-pct');
+      if (pctEl) pctEl.textContent = `${pct}%`;
+
+      const stateEl = btn.querySelector('.switch-state');
+      if (stateEl) {
+        stateEl.textContent = isCharged
+          ? stateEl.dataset.on || 'On'
+          : isCharging
+            ? stateEl.dataset.charging || 'Charging'
+            : stateEl.dataset.off || 'Off';
+      }
+    });
+
+    if (reactorPctEl) reactorPctEl.textContent = `${totalPct}%`;
+    if (reactorFillEl) reactorFillEl.style.width = `${totalPct}%`;
+    const allArmed = armedCount === switches.length;
+    if (reactorBox) reactorBox.classList.toggle('is-full', allArmed);
+
+    if (launchCount) {
+      launchCount.textContent = allArmed ? '3/3 ARMED' : `${armedCount}/3`;
+    }
+    if (launchKicker) {
+      launchKicker.textContent = allArmed
+        ? 'ARMED · SYSTEMS GO'
+        : chargingCount > 0
+          ? `CHARGING · ${totalPct}%`
+          : 'SAFE · CHARGE 3 SYSTEMS';
+    }
+    if (launchBezel) launchBezel.classList.toggle('is-armed', allArmed);
+    if (launchBtn) {
+      launchBtn.classList.toggle('is-armed', allArmed);
+      launchBtn.setAttribute('data-armed', allArmed ? 'true' : 'false');
+    }
+    if (hintEl) {
+      hintEl.classList.toggle('is-ready', allArmed);
+      hintEl.classList.remove('is-warn');
+      hintEl.textContent = allArmed
+        ? 'Reactor at 100%. Hit LAUNCH MISSION or press Enter!'
+        : chargingCount > 0
+          ? `Charging cockpit capacitors (${totalPct}%)...`
+          : 'Tap switches or press 1, 2, 3 — then Enter to launch.';
+    }
+  };
+
+  overlay.classList.add('preflight-pending');
+  if (preflightStage) preflightStage.hidden = false;
+  syncCockpitUi();
+
+  const flashKeyTarget = (el) => {
+    if (!el) return;
+    el.classList.remove('is-key-flash');
+    void el.offsetWidth;
+    el.classList.add('is-key-flash');
+    window.setTimeout(() => el.classList.remove('is-key-flash'), 180);
+  };
+
+  const toggleCockpitSwitch = (idx) => {
+    if (!Number.isInteger(idx) || idx < 0 || idx > 2) return;
+
+    if (chargeRafIds[idx]) {
+      window.cancelAnimationFrame(chargeRafIds[idx]);
+      chargeRafIds[idx] = 0;
+    }
+
+    if (switchStates[idx] === 'off') {
+      switchStates[idx] = 'charging';
+      chargePcts[idx] = 4;
+      syncCockpitUi();
+
+      unlockAudio().then(() => {
+        playCockpitChargeStart(idx, CHARGE_DURATION_MS / 1000);
+      });
+
+      const startTime = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      const stepCharge = (nowTs) => {
+        if (introAudioState.done || introAudioState.stage >= 1 || switchStates[idx] !== 'charging') {
+          chargeRafIds[idx] = 0;
+          return;
+        }
+        const elapsed = (typeof nowTs === 'number' ? nowTs : Date.now()) - startTime;
+        const t = Math.max(0, Math.min(1, elapsed / CHARGE_DURATION_MS));
+        // Smooth ease-out curve for capacitor buildup
+        const eased = 1 - Math.pow(1 - t, 2);
+        chargePcts[idx] = Math.round(4 + eased * 96);
+
+        if (t >= 1) {
+          switchStates[idx] = 'charged';
+          chargePcts[idx] = 100;
+          chargeRafIds[idx] = 0;
+          syncCockpitUi();
+          const allReadyNow = switchStates.every((s) => s === 'charged');
+          unlockAudio().then(() => playCockpitChargeLocked(idx, allReadyNow));
+        } else {
+          syncCockpitUi();
+          chargeRafIds[idx] = window.requestAnimationFrame(stepCharge);
+        }
+      };
+      chargeRafIds[idx] = window.requestAnimationFrame(stepCharge);
+    } else {
+      switchStates[idx] = 'off';
+      chargePcts[idx] = 0;
+      syncCockpitUi();
+      unlockAudio().then(() => playCockpitSwitch(idx, false));
+    }
+  };
+
+  const onSwitchClick = (e) => {
+    const btn = e.currentTarget;
+    const idx = Number(btn.getAttribute('data-cockpit-switch'));
+    toggleCockpitSwitch(idx);
+  };
+
+  const onLaunchClick = () => {
+    const allArmed = switchStates.every((s) => s === 'charged');
+    if (!allArmed) {
+      const anyCharging = switchStates.some((s) => s === 'charging');
+      switches.forEach((btn, idx) => {
+        btn.classList.toggle('is-needed', switchStates[idx] === 'off');
+      });
+      if (hintEl) {
+        hintEl.classList.remove('is-ready');
+        hintEl.classList.add('is-warn');
+        hintEl.textContent = anyCharging
+          ? 'Hold on — systems are still charging to 100%!'
+          : 'Charge all 3 cockpit switches (1, 2, 3) to 100% before hitting launch!';
+      }
+      if (launchBtn) {
+        launchBtn.classList.remove('is-shake');
+        void launchBtn.offsetWidth;
+        launchBtn.classList.add('is-shake');
+        window.clearTimeout(tShake);
+        tShake = window.setTimeout(() => launchBtn.classList.remove('is-shake'), 360);
+      }
+      unlockAudio().then(() => playError());
+      return;
+    }
+
+    const triggerTakeoff = () => {
+      playCockpitLaunchIgnition();
+      startFlightAnimation();
+    };
+    if (isSoundEnabled() && !isAudioRunning()) {
+      unlockAudio().then(triggerTakeoff);
+    } else {
+      triggerTakeoff();
+    }
+  };
+
+  const onSkipClick = () => {
+    playUiTap();
+    cancel();
+    overlay.hidden = true;
+    overlay.classList.remove('preflight-pending', 'stage-logo', 'stage-exit');
+    overlay.classList.add('hidden');
     document.body.classList.remove('intro-playing');
     document.body.classList.add('hud-ready');
-  }, 5250);
+    cancelActiveIntro = null;
+    if (typeof onComplete === 'function') onComplete();
+  };
 
-  // Cleanup: Hide overlay from layout tree once exit transition completes (5.95s)
-  const tCleanup = window.setTimeout(() => {
-    overlay.hidden = true;
-    overlay.classList.remove('stage-logo', 'stage-exit');
-  }, 5950);
+  const onPreflightKeyDown = (e) => {
+    if (introAudioState.done || introAudioState.stage !== 0 || !preflightStage || preflightStage.hidden) {
+      return;
+    }
+    const modalBackdrop = document.getElementById('modal-backdrop');
+    if (modalBackdrop && !modalBackdrop.hidden) return;
 
-  window.addEventListener(
-    'pagehide',
-    () => {
-      window.clearTimeout(tLogo);
-      window.clearTimeout(tReveal);
-      window.clearTimeout(tCleanup);
-    },
-    { once: true }
-  );
+    const action = resolvePreflightKeyAction(
+      {
+        key: e.key,
+        code: e.code,
+        repeat: e.repeat,
+        ctrlKey: e.ctrlKey,
+        metaKey: e.metaKey,
+        altKey: e.altKey,
+        targetTagName: e.target?.tagName,
+        isContentEditable: Boolean(e.target?.isContentEditable)
+      },
+      { focusedId: document.activeElement?.id || '' }
+    );
+    if (!action) return;
+
+    e.preventDefault();
+    if (action.type === 'switch') {
+      flashKeyTarget(switches[action.index]);
+      toggleCockpitSwitch(action.index);
+    } else if (action.type === 'launch') {
+      flashKeyTarget(launchBtn);
+      onLaunchClick();
+    }
+  };
+
+  switches.forEach((btn) => btn.addEventListener('click', onSwitchClick));
+  launchBtn?.addEventListener('click', onLaunchClick);
+  skipBtn?.addEventListener('click', onSkipClick);
+  document.addEventListener('keydown', onPreflightKeyDown);
+
+  function cleanupPreflightListeners() {
+    switches.forEach((btn) => btn.removeEventListener('click', onSwitchClick));
+    launchBtn?.removeEventListener('click', onLaunchClick);
+    skipBtn?.removeEventListener('click', onSkipClick);
+    document.removeEventListener('keydown', onPreflightKeyDown);
+  }
+
+  const cancel = () => {
+    introAudioState.done = true;
+    hidePrompt();
+    stopChargeAnimations();
+    window.clearTimeout(tLogo);
+    window.clearTimeout(tReveal);
+    window.clearTimeout(tCleanup);
+    window.clearTimeout(tShake);
+    cleanupPreflightListeners();
+    cleanupFlybyListeners();
+    stopIntroAudio();
+  };
+
+  cancelActiveIntro = cancel;
+  window.addEventListener('pagehide', cancel, { once: true });
 }
 
 function bootstrap() {
-  initIntroSequence();
-
   const params = new URLSearchParams(window.location.search);
-  if (params.get('selftest') === '1') {
+  const selftestMode = params.get('selftest') === '1';
+  const autostartMode = params.get('autostart') === '1';
+  const forceOnboarding = params.get('onboarding') === '1';
+
+  if (selftestMode) {
     runSelfTestSuite();
   }
 
   wireGlobalModalEvents();
   initSidebarCollapse();
 
-  document.addEventListener('pointerdown', unlockAudio, { passive: true, once: true });
-  document.addEventListener('keydown', unlockAudio, { passive: true, once: true });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && appState.focusZenOpen) {
+      closeFocusZenMode();
+    }
+  });
+
+  const unlockEvents = ['touchstart', 'touchend', 'pointerdown', 'click', 'keydown'];
+  const handleGlobalUnlock = () => {
+    unlockAudio().then((running) => {
+      if (!running) return;
+      unlockEvents.forEach((evt) => {
+        document.removeEventListener(evt, handleGlobalUnlock);
+      });
+    });
+  };
+  unlockEvents.forEach((evt) => {
+    document.addEventListener(evt, handleGlobalUnlock, { passive: true });
+  });
 
   syncHeaderSoundButton(isSoundEnabled());
   subscribeSoundChange(syncHeaderSoundButton);
@@ -2985,8 +4704,19 @@ function bootstrap() {
   });
 
   renderAll();
-  maybeShowWelcomeBackPopup();
   startTimersAndWatchers();
+
+  const continueAfterIntro = () => {
+    renderAll();
+    const shouldOnboard = forceOnboarding || (!hasCompletedOnboarding() && !selftestMode && !autostartMode);
+    if (shouldOnboard) {
+      openFirstTimeOnboardingModal({ onDone: maybeShowWelcomeBackPopup });
+    } else {
+      maybeShowWelcomeBackPopup();
+    }
+  };
+
+  initIntroSequence({ onComplete: continueAfterIntro });
 }
 
 bootstrap();
